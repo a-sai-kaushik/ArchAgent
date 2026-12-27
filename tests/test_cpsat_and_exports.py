@@ -110,7 +110,7 @@ def test_pdf_exporter_and_bundle_v11(tmp_path: Path):
         critic=critic,
     )
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["schema_version"] == BUNDLE_SCHEMA_VERSION == "1.1"
+    assert manifest["schema_version"] == BUNDLE_SCHEMA_VERSION == "1.2"
     assert "blueprint.dxf" in manifest["files"]
     assert "presentation_sheet.pdf" in manifest["files"]
     assert (run_dir / "blueprint.dxf").exists()

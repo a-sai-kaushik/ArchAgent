@@ -271,7 +271,7 @@ def validate_layout(
     ground_rooms = [r for r in rooms if r.floor == 0]
     entry_id = find_entry_room_id(ground_rooms or rooms)
     if layout.floors > 1:
-        # Cross-floor reachability combining placed doors + vertical staircase ConnectionEdges
+        # Cross-floor connectivity via placed doors + vertical staircase ConnectionEdges
         from collections import deque
 
         adj_mf: dict[str, list[str]] = {r.id: [] for r in rooms}
@@ -283,17 +283,62 @@ def validate_layout(
             if edge.connection_type == "staircase" and edge.from_room in by_id and edge.to_room in by_id:
                 adj_mf[edge.from_room].append(edge.to_room)
                 adj_mf[edge.to_room].append(edge.from_room)
-        visited: set[str] = {entry_id} if entry_id else set()
-        q: deque[str] = deque(visited)
+        mf_visited: set[str] = {entry_id} if entry_id else set()
+        q: deque[str] = deque(mf_visited)
         while q:
             cur = q.popleft()
             for nb in adj_mf.get(cur, []):
-                if nb not in visited:
-                    visited.add(nb)
+                if nb not in mf_visited:
+                    mf_visited.add(nb)
                     q.append(nb)
-        reachable = [r.id for r in rooms if r.id in visited]
-        unreachable = [r.id for r in rooms if r.id not in visited]
+
+        # AUD-013: Run pass-through privacy BFS per floor — ground floor from main entrance,
+        # upper floors (floor >= 1) starting from each upper floor's staircase landing so
+        # bedrooms/toilets on upper floors cannot act as pass-through corridors.
+        reachable_set: set[str] = set()
+        unreachable_set: set[str] = set()
+        privacy_violations_seen: set[str] = set()
         privacy_violations: list[str] = []
+
+        for f_idx in range(layout.floors):
+            f_rooms = [r for r in rooms if r.floor == f_idx]
+            if not f_rooms:
+                continue
+            f_ids = {r.id for r in f_rooms}
+            f_doors = [d for d in layout.doors if d.room_a in f_ids and (d.room_b is None or d.room_b in f_ids)]
+            if f_idx == 0:
+                f_entry = entry_id if entry_id in f_ids else find_entry_room_id(f_rooms)
+                f_reach, f_unreach, f_priv = door_graph_bfs_reachability(f_rooms, f_doors, entry_room_id=f_entry)
+                reachable_set.update(f_reach)
+                unreachable_set.update(f_unreach)
+            else:
+                st_room = next((r for r in f_rooms if r.room_type == "staircase"), None)
+                if st_room is not None:
+                    f_reach, f_unreach, f_priv = door_graph_bfs_reachability(
+                        f_rooms,
+                        f_doors,
+                        entry_room_id=st_room.id,
+                    )
+                    if st_room.id in mf_visited:
+                        reachable_set.update(f_reach)
+                        unreachable_set.update(f_unreach)
+                    else:
+                        unreachable_set.update(f_ids)
+                else:
+                    f_priv = []
+                    for r in f_rooms:
+                        if r.id in mf_visited:
+                            reachable_set.add(r.id)
+                        else:
+                            unreachable_set.add(r.id)
+
+            for rid in f_priv:
+                if rid not in privacy_violations_seen:
+                    privacy_violations_seen.add(rid)
+                    privacy_violations.append(rid)
+
+        reachable = [r.id for r in rooms if r.id in reachable_set]
+        unreachable = [r.id for r in rooms if r.id in unreachable_set]
 
         # 7B. Vertical staircase alignment check (HARD ERROR if misaligned across adjacent floors!)
         for f_idx in range(layout.floors - 1):

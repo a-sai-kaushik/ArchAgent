@@ -1,0 +1,106 @@
+{
+  "registry_version": "1.0",
+  "policy": "Files are classified as 'official' ONLY when explicitly registered here with verified provenance. Unregistered files (including unregistered PDFs) default to source_kind='indicative' and verification_status='unverified'. Draft notifications are never marked 'official' until final publication is verified.",
+  "sources": {
+    "official_pdfs/MBBL_2016.pdf": {
+      "title": "Model Building Bye-Laws, 2016",
+      "issuing_authority": "Ministry of Urban Development, Government of India",
+      "source_kind": "official",
+      "jurisdiction_label": "India (National Model Reference)",
+      "edition": "Revised and Published 2016",
+      "verification_status": "verified_model_reference",
+      "category": "building_byelaws",
+      "note": "National model reference document (270 pages, text extractable on 265 pages). Model bye-laws are advisory templates; applicable state and municipal bye-laws govern locally."
+    },
+    "official_pdfs/karnataka-csr-vol2-buildings-2023.pdf": {
+      "title": "Schedule of Rates for Buildings 2023-2024, Volume 2",
+      "issuing_authority": "Public Works Department, Government of Karnataka",
+      "source_kind": "official",
+      "jurisdiction_label": "Karnataka, India",
+      "edition": "2023-2024 Volume 2",
+      "verification_status": "verified_historical_reference",
+      "category": "cost_sheets",
+      "note": "Official Government of Karnataka PWD schedule of rates (326 pages) for 2023-2024. Historical item-rate reference; verify current market/contractor rates before budgeting."
+    },
+    "official_pdfs/Bengaluru-City-Corporation-Building-Amendment-Byelaws-2026-may152026.pdf": {
+      "title": "Draft Building (Amendment) Bye-Laws Notification No. BCCC/Com/PR/48/2026-27",
+      "issuing_authority": "Greater Bengaluru Authority / Bengaluru Central City Corporation",
+      "source_kind": "indicative",
+      "jurisdiction_label": "Bengaluru Central City Corporation, Karnataka, India",
+      "edition": "Draft Notification dated 14/05/2026",
+      "verification_status": "draft_unverified_finalization",
+      "category": "building_byelaws",
+      "note": "Document text explicitly states it is a draft notification that 'shall come into force from the date of their final publication in the official Gazette'. Final enacted status is not verified in this workspace."
+    },
+    "official_pdfs/Official Gazette House Construct.pdf": {
+      "title": "Draft Notification No. UDD 235 MNJ 2025(E) (RMP-2015 Zonal Regulations Amendment)",
+      "issuing_authority": "Urban Development Department, Government of Karnataka",
+      "source_kind": "indicative",
+      "jurisdiction_label": "Bengaluru and Greater Bengaluru Local Planning Area, Karnataka, India",
+      "edition": "Draft Notification dated 05.01.2026",
+      "verification_status": "draft_unverified_finalization",
+      "category": "building_byelaws",
+      "note": "Document text explicitly states it is a draft to amend the zonal regulations of Revised Master Plan-2015. Final enacted status is not verified in this workspace."
+    },
+    "official_pdfs/UDD_235_MNJ_2025E_Bengaluru_Setbacks_2026.pdf": {
+      "title": "Draft NOTIFICATION-I No. UDD/138/MYAP/2023 (KMC Model Building Bye-Laws 2017 Amendment)",
+      "issuing_authority": "Urban Development Department, Government of Karnataka",
+      "source_kind": "indicative",
+      "jurisdiction_label": "Karnataka (KMC Model Building Bye-Laws 2017 draft amendment)",
+      "edition": "Draft Notification dated 21.02.2026",
+      "verification_status": "draft_filename_mismatch",
+      "category": "building_byelaws",
+      "note": "Filename references 'UDD_235_MNJ_2025E', but the PDF text is Draft NOTIFICATION-I No. UDD/138/MYAP/2023 dated 21.02.2026 proposing amendments to KMC Model Building Bye-Laws 2017. Marked indicative pending verification of final gazette notification and correct filing."
+    },
+    "building_byelaws/minimum_room_dimensions.md": {
+      "title": "Minimum Room Dimensions, Heights & Circulation (Starter Reference)",
+      "issuing_authority": "ArchAgent curated starter note (NBC 2016 residential style)",
+      "source_kind": "indicative",
+      "jurisdiction_label": "India (Generic Residential Sample)",
+      "edition": "Starter sample",
+      "verification_status": "sample_indicative",
+      "category": "building_byelaws",
+      "note": "Curated indicative markdown summary. Not a substitute for the authoritative NBC 2016 text or applicable local municipal bye-laws."
+    },
+    "building_byelaws/residential_setbacks_sample.md": {
+      "title": "Indicative Residential Setbacks & Coverage Norms (Starter Sample)",
+      "issuing_authority": "ArchAgent curated starter note (NBC 2016 / BBMP-style sample)",
+      "source_kind": "indicative",
+      "jurisdiction_label": "India (Generic Residential Sample)",
+      "edition": "Starter sample",
+      "verification_status": "sample_indicative",
+      "category": "building_byelaws",
+      "note": "Illustrative tiered setback sample only. Always verify against the latest sanctioned local municipal bye-laws."
+    },
+    "cost_sheets/construction_rates_indicative.md": {
+      "title": "Indicative Residential Construction Cost Rate Sheet",
+      "issuing_authority": "ArchAgent curated starter note",
+      "source_kind": "indicative",
+      "jurisdiction_label": "India (Generic INR/sq.ft Sample)",
+      "edition": "Starter sample",
+      "verification_status": "sample_indicative",
+      "category": "cost_sheets",
+      "note": "Illustrative turnkey INR/sq.ft ranges and allocation percentages. Not a contractor quote or verified local rate schedule."
+    },
+    "vastu_orientation/facing_and_zones.md": {
+      "title": "Vastu Shastra & Passive Sun-Path Orientation Guidelines",
+      "issuing_authority": "ArchAgent curated advisory note",
+      "source_kind": "advisory",
+      "jurisdiction_label": "India (Northern Hemisphere, ~8N to 30N)",
+      "edition": "Starter advisory",
+      "verification_status": "advisory_guidance",
+      "category": "vastu_orientation",
+      "note": "Traditional Vastu and passive solar orientation guidance. Strictly advisory — not a mandatory building regulation."
+    },
+    "zoning_templates/indian_residential_templates.md": {
+      "title": "Indian Single-Floor Residential Zoning Templates",
+      "issuing_authority": "ArchAgent design heuristics",
+      "source_kind": "indicative",
+      "jurisdiction_label": "India (Conceptual Design Patterns)",
+      "edition": "Starter template guide",
+      "verification_status": "design_heuristic",
+      "category": "zoning_templates",
+      "note": "Conceptual architectural zoning and circulation heuristics used by the layout planner."
+    }
+  }
+}

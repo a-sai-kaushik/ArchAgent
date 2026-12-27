@@ -1,26 +1,66 @@
-"""Unified Indian residential bye-law & architectural standards (single source of truth).
+"""Indicative Indian residential planning standards & modeling constants (single source of truth).
 
-Only building-code norms, human-scale service caps, privacy invariants, and spatial
-geometry conventions belong here. Free homeowner preferences (style text, finish tier,
-budget, topology variant seed, retry count) remain intentionally unconstrained.
+Constant Classification (AUD-009):
+- A — engineering_assumption: geometric/modeling assumptions (grid snap, wall thickness, clearances)
+- B — design_heuristic: planning/human-scale heuristics (area caps, aspect ratios, privacy/circulation)
+- C — rendering_constant: display/sheet compass mapping
+- D — unverified_regulatory_reference: unsourced numbers historically referencing NBC/residential norms;
+      NOT verified statutory/legal requirements. Always verify against applicable local bye-laws.
+- E — taxonomy_token: string tokens used for room classification
+
+Free homeowner preferences (style text, finish tier, budget, topology variant seed, retry count)
+remain intentionally unconstrained.
 """
 
 from __future__ import annotations
 
 from archagent.schemas import Direction, RoomType
 
-# Wall thickness & door-edge standards (feet)
+# Explicit A-E classification registry for every module constant (AUD-009)
+CONSTANT_CLASSIFICATIONS: dict[str, str] = {
+    "SNAP_FT": "A:engineering_assumption",
+    "EXTERIOR_WALL_THICKNESS_FT": "A:engineering_assumption",
+    "INTERIOR_WALL_THICKNESS_FT": "A:engineering_assumption",
+    "MIN_DOOR_SHARED_EDGE_FT": "A:engineering_assumption",
+    "MAIN_DOOR_MIN_FT": "B:design_heuristic",
+    "MAIN_DOOR_MAX_FT": "B:design_heuristic",
+    "STANDARD_DOOR_FT": "B:design_heuristic",
+    "WET_DOOR_FT": "B:design_heuristic",
+    "WINDOW_SILL_STANDARD_FT": "A:engineering_assumption",
+    "WINDOW_SILL_DAYLIGHT_FT": "A:engineering_assumption",
+    "WINDOW_SILL_VENT_FT": "A:engineering_assumption",
+    "WINDOW_HEIGHT_STANDARD_FT": "A:engineering_assumption",
+    "WINDOW_HEIGHT_DAYLIGHT_FT": "A:engineering_assumption",
+    "WINDOW_HEIGHT_VENT_FT": "A:engineering_assumption",
+    "CEILING_HEIGHT_MIN_BYELAW_FT": "D:unverified_regulatory_reference",
+    "CEILING_HEIGHT_MAX_STANDARD_FT": "B:design_heuristic",
+    "MIN_ROOM_NORMS": "D:unverified_regulatory_reference",
+    "ROOM_AREA_SPECS": "B:design_heuristic",
+    "MAX_SERVICE_AREA_SQFT": "B:design_heuristic",
+    "ASPECT_RATIO_RELAXED": "B:design_heuristic",
+    "MAX_ASPECT_RATIO_HABITABLE": "B:design_heuristic",
+    "MAX_ASPECT_RATIO_RELAXED": "B:design_heuristic",
+    "COMMON_TOILET_TOKENS": "E:taxonomy_token",
+    "PASS_THROUGH_BLOCKED_TYPES": "B:design_heuristic",
+    "CIRCULATION_HUB_TYPES": "B:design_heuristic",
+    "SINGLE_DOOR_TYPES": "B:design_heuristic",
+    "NORTH_ANGLE_CW_DEG": "C:rendering_constant",
+    "ZONING_TEMPLATE_TIERS": "B:design_heuristic",
+}
+
+# [A: engineering_assumption] Wall thickness & door-edge modeling assumptions (feet)
 SNAP_FT: float = 0.25
-EXTERIOR_WALL_THICKNESS_FT: float = 0.75  # 9 in brick/block masonry
-INTERIOR_WALL_THICKNESS_FT: float = 0.375  # 4.5 in partition wall
+EXTERIOR_WALL_THICKNESS_FT: float = 0.75  # 9 in nominal masonry assumption
+INTERIOR_WALL_THICKNESS_FT: float = 0.375  # 4.5 in nominal partition assumption
 MIN_DOOR_SHARED_EDGE_FT: float = 2.25
 
-# Opening standards (feet)
+# [B: design_heuristic] Indicative opening widths (feet; not statutory requirements)
 MAIN_DOOR_MIN_FT: float = 3.0
 MAIN_DOOR_MAX_FT: float = 3.75
 STANDARD_DOOR_FT: float = 3.0
 WET_DOOR_FT: float = 2.5
 
+# [A: engineering_assumption] Window sill/head modeling geometry (feet)
 WINDOW_SILL_STANDARD_FT: float = 3.0
 WINDOW_SILL_DAYLIGHT_FT: float = 2.5
 WINDOW_SILL_VENT_FT: float = 5.0
@@ -28,11 +68,13 @@ WINDOW_HEIGHT_STANDARD_FT: float = 4.0
 WINDOW_HEIGHT_DAYLIGHT_FT: float = 4.5
 WINDOW_HEIGHT_VENT_FT: float = 2.0
 
-# NBC 2016 / Indian residential habitable ceiling height standard range (feet)
-CEILING_HEIGHT_MIN_BYELAW_FT: float = 9.0  # ~2.75 m minimum habitable height
-CEILING_HEIGHT_MAX_STANDARD_FT: float = 12.0  # typical single-floor residential max
+# [D: unverified_regulatory_reference] / [B: design_heuristic] Ceiling height reference range (feet)
+# Unverified against a specific municipal notification — confirm locally before construction.
+CEILING_HEIGHT_MIN_BYELAW_FT: float = 9.0  # ~2.75 m indicative habitable height reference
+CEILING_HEIGHT_MAX_STANDARD_FT: float = 12.0  # [B: design_heuristic] typical single-floor max
 
-# Indicative Indian residential minimums: (min_width_ft, min_area_sqft)
+# [D: unverified_regulatory_reference] Indicative room minimums: (min_width_ft, min_area_sqft)
+# NOT verified mandatory legal requirements; confirm against applicable local building bye-laws.
 MIN_ROOM_NORMS: dict[RoomType, tuple[float, float]] = {
     "living": (9.5, 110.0),
     "dining": (7.5, 65.0),
@@ -52,7 +94,7 @@ MIN_ROOM_NORMS: dict[RoomType, tuple[float, float]] = {
     "staircase": (6.0, 48.0),
 }
 
-# Canonical human-scale Indian residential specs: (target_area_sqft, max_cap_sqft, min_width_ft)
+# [B: design_heuristic] Human-scale residential planning targets: (target_area_sqft, max_cap_sqft, min_width_ft)
 ROOM_AREA_SPECS: dict[RoomType, tuple[float, float, float]] = {
     "living": (210.0, 340.0, 11.0),
     "dining": (115.0, 175.0, 8.5),
@@ -72,7 +114,7 @@ ROOM_AREA_SPECS: dict[RoomType, tuple[float, float, float]] = {
     "staircase": (70.0, 120.0, 6.5),
 }
 
-# Human-scale maximum service caps (prevents oversized toilets/pooja/utility on big plots)
+# [B: design_heuristic] Human-scale maximum service caps (prevents oversized toilets/pooja/utility on big plots)
 MAX_SERVICE_AREA_SQFT: dict[RoomType, float] = {
     "toilet": 68.0,
     "bathroom": 72.0,
@@ -80,7 +122,7 @@ MAX_SERVICE_AREA_SQFT: dict[RoomType, float] = {
     "utility": 65.0,
 }
 
-# Aspect ratio limits
+# [B: design_heuristic] Aspect ratio limits
 ASPECT_RATIO_RELAXED: set[RoomType] = {
     "corridor",
     "balcony",
@@ -93,7 +135,7 @@ ASPECT_RATIO_RELAXED: set[RoomType] = {
 MAX_ASPECT_RATIO_HABITABLE: float = 2.8
 MAX_ASPECT_RATIO_RELAXED: float = 6.0
 
-# Privacy & taxonomy standards
+# [E: taxonomy_token] Shared/common toilet keywords & [B: design_heuristic] privacy/circulation heuristics
 COMMON_TOILET_TOKENS: tuple[str, ...] = ("common", "shared", "guest", "public", "powder")
 PASS_THROUGH_BLOCKED_TYPES: set[RoomType] = {
     "toilet",
@@ -115,7 +157,7 @@ CIRCULATION_HUB_TYPES: set[RoomType] = {
 }
 SINGLE_DOOR_TYPES: set[RoomType] = {"toilet", "bathroom", "pooja", "study", "balcony"}
 
-# Compass mapping (road is always at bottom y=0)
+# [C: rendering_constant] Compass mapping (road is always at bottom y=0)
 NORTH_ANGLE_CW_DEG: dict[Direction, float] = {
     "S": 0.0,
     "SE": 45.0,
@@ -127,7 +169,7 @@ NORTH_ANGLE_CW_DEG: dict[Direction, float] = {
     "SW": 315.0,
 }
 
-# Zoning template tiers matching knowledge_base/zoning_templates/indian_residential_templates.md
+# [B: design_heuristic] Zoning template tiers matching knowledge_base/zoning_templates/indian_residential_templates.md
 ZONING_TEMPLATE_TIERS: tuple[tuple[float, str], ...] = (
     (950.0, "Compact Spine Template"),
     (1600.0, "Standard L-Hub & Spine Template"),
@@ -145,18 +187,18 @@ def select_zoning_template_key(plot_area_sqft: float) -> str:
 
 
 def check_ceiling_height_standard(ceiling_height_ft: float) -> str | None:
-    """Return a bye-law warning message if ceiling height is outside standard residential range."""
+    """Return an indicative planning warning if ceiling height is outside the unverified reference range."""
     if ceiling_height_ft < CEILING_HEIGHT_MIN_BYELAW_FT:
         return (
             f"Ceiling height ({ceiling_height_ft:.1f} ft) is not according to standards; "
-            f"by NBC 2016 residential bye-laws it should be between "
-            f"{CEILING_HEIGHT_MIN_BYELAW_FT:.1f} and {CEILING_HEIGHT_MAX_STANDARD_FT:.1f} ft."
+            f"indicative residential planning reference (verify local bye-laws) is "
+            f"{CEILING_HEIGHT_MIN_BYELAW_FT:.1f}–{CEILING_HEIGHT_MAX_STANDARD_FT:.1f} ft."
         )
     if ceiling_height_ft > CEILING_HEIGHT_MAX_STANDARD_FT:
         return (
             f"Ceiling height ({ceiling_height_ft:.1f} ft) exceeds standard single-floor residential range; "
-            f"by residential norms it is normally between "
-            f"{CEILING_HEIGHT_MIN_BYELAW_FT:.1f} and {CEILING_HEIGHT_MAX_STANDARD_FT:.1f} ft."
+            f"indicative residential planning heuristic is "
+            f"{CEILING_HEIGHT_MIN_BYELAW_FT:.1f}–{CEILING_HEIGHT_MAX_STANDARD_FT:.1f} ft."
         )
     return None
 
@@ -203,7 +245,7 @@ def check_room_request_standard(
             )
             return (
                 f"{label} ({width_ft:.1f}x{length_ft:.1f} ft) is not according to standards; "
-                f"by residential bye-laws it should be {range_str}."
+                f"indicative residential planning reference (verify local bye-laws): {range_str}."
             )
 
     if eff_area is not None:
@@ -211,12 +253,12 @@ def check_room_request_standard(
             range_str = f"{min_area:.0f}–{max_svc:.0f} sq.ft" if max_svc else f">= {min_area:.0f} sq.ft"
             return (
                 f"{label} ({eff_area:.0f} sq.ft) is not according to standards; "
-                f"by residential bye-laws it should be {range_str} (min side {min_dim:.1f} ft)."
+                f"indicative residential planning reference (verify local bye-laws): {range_str} (min side {min_dim:.1f} ft)."
             )
         if max_svc is not None and eff_area > max_svc:
             return (
                 f"{label} ({eff_area:.0f} sq.ft) exceeds standard service room norms; "
-                f"by residential standards it should be between {min_area:.0f} and {max_svc:.0f} sq.ft "
+                f"indicative planning heuristic is between {min_area:.0f} and {max_svc:.0f} sq.ft "
                 f"(min side {min_dim:.1f} ft)."
             )
 

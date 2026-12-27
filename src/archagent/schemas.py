@@ -42,6 +42,12 @@ AdjacencyRelation = Literal["adjacent", "attached", "near", "separate"]
 ConnectionType = Literal["main_entry", "door", "open_arch", "attached_door", "staircase"]
 OpeningType = Literal["main_entry", "door", "open_arch"]
 IssueSeverity = Literal["error", "warning", "info"]
+RuleStatus = Literal["PASS", "FAIL", "ADVISORY", "UNVERIFIED", "HUMAN_REVIEW_REQUIRED"]
+ProvenanceKind = Literal["official", "advisory", "indicative", "user_supplied", "engineering_assumption"]
+TerminalStatus = Literal["PASSED", "FAILED", "INFEASIBLE", "UNVERIFIED"]
+CostStatus = Literal["VERIFIED", "USER_SUPPLIED", "INSUFFICIENT_COST_DATA"]
+SetbackSourceMode = Literal["user_supplied", "conceptual_default", "missing"]
+RetrievalMode = Literal["vector", "keyword_fallback", "no_match", "error"]
 
 
 class UIParameters(BaseModel):
@@ -73,6 +79,28 @@ class UIParameters(BaseModel):
     solver_engine: SolverEngine = Field(
         default="auto",
         description="Layout packing engine: auto (OR-Tools CP-SAT with Spine-BSP fallback), ortools, or spine_bsp.",
+    )
+    user_setbacks: Setbacks | None = Field(
+        default=None,
+        description="Optional user-supplied plot setbacks (front/rear/left/right ft). Overrides conceptual defaults.",
+    )
+    use_conceptual_defaults: bool = Field(
+        default=True,
+        description="When user_setbacks is None, use conceptual tier assumptions (never statutory) if True.",
+    )
+    jurisdiction: str = Field(
+        default="",
+        description="Optional user-supplied location/jurisdiction label for RAG metadata filtering (not auto-detected).",
+    )
+    user_rate_low: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Optional user-supplied minimum turnkey cost rate (INR/sq.ft). Overrides local_rates.json as USER_SUPPLIED.",
+    )
+    user_rate_high: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Optional user-supplied maximum turnkey cost rate (INR/sq.ft). Overrides local_rates.json as USER_SUPPLIED.",
     )
 
 
@@ -251,13 +279,74 @@ class CostBreakdown(BaseModel):
 
     finish_tier: FinishTier
     built_up_area_sqft: float
-    rate_low_inr_per_sqft: float
-    rate_high_inr_per_sqft: float
-    total_low_inr: float
-    total_high_inr: float
-    midpoint_inr: float
+    rate_low_inr_per_sqft: float = 0.0
+    rate_high_inr_per_sqft: float = 0.0
+    total_low_inr: float = 0.0
+    total_high_inr: float = 0.0
+    midpoint_inr: float = 0.0
     categories_inr: dict[str, float] = Field(default_factory=dict)
     within_budget: bool | None = None
+    status: CostStatus = "INSUFFICIENT_COST_DATA"
+    rate_low: float | None = None
+    rate_high: float | None = None
+    area_basis: str = "buildable_footprint_x_floors"
+    source_label: str = ""
+    scope_notes: str = ""
+
+
+class RuleEvaluation(BaseModel):
+    """Per-rule compliance or engineering evaluation bound to its evidence."""
+
+    rule_id: str
+    category: str
+    description: str
+    status: RuleStatus = "UNVERIFIED"
+    provenance: ProvenanceKind = "engineering_assumption"
+    measured_value: str | None = None
+    required_value: str | None = None
+    source_file: str = ""
+    source_section: str = ""
+    page_number: int | None = None
+    evidence_excerpt: str = ""
+    notes: str = ""
+
+
+class SetbackEvaluation(BaseModel):
+    """Transparent setback evaluation distinguishing user-supplied vs conceptual vs missing."""
+
+    setbacks: Setbacks
+    source_mode: SetbackSourceMode = "conceptual_default"
+    provenance: ProvenanceKind = "engineering_assumption"
+    status: RuleStatus = "UNVERIFIED"
+    is_feasible: bool = True
+    raw_buildable_width_ft: float = 0.0
+    raw_buildable_height_ft: float = 0.0
+    infeasible_reason: str = ""
+    notes: str = ""
+
+
+class AgentFallbackInfo(BaseModel):
+    """Structured transparency record when an LLM agent falls back or runs degraded."""
+
+    agent_name: str = ""
+    model_attempted: str = ""
+    available: bool = False
+    structured_ok: bool = False
+    fallback_reason: str = ""
+    fallback_path: str = ""
+    is_degraded: bool = False
+
+
+class RetrievalDiagnostics(BaseModel):
+    """Diagnostic metadata for one RAG retrieval query."""
+
+    category: str
+    query: str = ""
+    mode: RetrievalMode = "no_match"
+    hit_count: int = 0
+    top_score: float | None = None
+    error: str = ""
+    notes: str = ""
 
 
 class ComplianceCitation(BaseModel):
@@ -274,7 +363,7 @@ class ComplianceReport(BaseModel):
     """Output of Agent 2 (Compliance & Cost Estimator)."""
 
     setbacks: Setbacks
-    buildable: BuildableBounds
+    buildable: BuildableBounds | None = None
     plot_area_sqft: float
     buildable_area_sqft: float
     ground_coverage_pct: float
@@ -288,6 +377,10 @@ class ComplianceReport(BaseModel):
     zoning_template_name: str = ""
     zoning_template_excerpt: str = ""
     summary: str = ""
+    rule_evaluations: list[RuleEvaluation] = Field(default_factory=list)
+    setback_evaluation: SetbackEvaluation | None = None
+    retrieval_diagnostics: list[RetrievalDiagnostics] = Field(default_factory=list)
+    compliance_status: RuleStatus = "UNVERIFIED"
 
 
 class RoomZoning(BaseModel):
@@ -303,7 +396,7 @@ class RoomZoning(BaseModel):
 class ZoningPlan(BaseModel):
     """Output of Agent 3A (LLM Spatial Zoning + Circulation Graph)."""
 
-    assignments: list[RoomZoning] = Field(default_factory=list)
+    assignments: list[RoomZoning] = Field(min_length=1)
     connections: list[ConnectionEdge] = Field(default_factory=list)
     design_notes: str = ""
 
@@ -481,3 +574,5 @@ class ArchAgentState(TypedDict, total=False):
     critic_history: list[CriticAttempt]
     errors: list[str]
     agent_logs: list[str]
+    terminal_status: TerminalStatus | None
+    fallback_info: list[AgentFallbackInfo]

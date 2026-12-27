@@ -299,9 +299,9 @@ def parse_spatial_intent(
     if total_target is not None and max_legal_buildable_sqft is not None and total_target > max_legal_buildable_sqft + 1.0:
         exceeds = True
         conflict_msg = (
-            f"Requested total area ({total_target:.0f} sq.ft) exceeds the maximum legal buildable area "
-            f"({max_legal_buildable_sqft:.0f} sq.ft after mandatory setbacks). "
-            f"Cannot build more than {max_legal_buildable_sqft:.0f} sq.ft on this single-floor plot."
+            f"Requested total area ({total_target:.0f} sq.ft) exceeds the estimated buildable area "
+            f"({max_legal_buildable_sqft:.0f} sq.ft after setbacks — unverified unless source-backed). "
+            f"Cannot build more than {max_legal_buildable_sqft:.0f} sq.ft on this single-floor plot under the active setback inputs."
         )
 
     # 2. Explicit room WxL dimensions (e.g. "master bedroom 12x14", "living room 16 x 12 ft")

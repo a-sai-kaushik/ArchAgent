@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import sys
 from pathlib import Path
 
@@ -17,10 +18,10 @@ import streamlit as st  # noqa: E402
 from archagent.agents.intent_parser import detect_clarification_questions, parse_spatial_intent  # noqa: E402
 from archagent.config import get_settings  # noqa: E402
 from archagent.export_bundle import export_run_bundle  # noqa: E402
-from archagent.graph import run_workflow  # noqa: E402
+from archagent.graph import determine_terminal_status, run_workflow  # noqa: E402
 from archagent.rag.rules_engine import compute_buildable_bounds, compute_setbacks  # noqa: E402
 from archagent.rag.store import LocalKnowledgeStore  # noqa: E402
-from archagent.schemas import Direction, FinishTier, SolverEngine, UIParameters  # noqa: E402
+from archagent.schemas import Direction, FinishTier, Setbacks, SolverEngine, UIParameters  # noqa: E402
 from archagent.standards import check_ceiling_height_standard  # noqa: E402
 from archagent.viz.dxf_exporter import render_blueprint_dxf  # noqa: E402
 from archagent.viz.model_3d import ASSETS_DIR, render_threejs_html  # noqa: E402
@@ -94,6 +95,65 @@ def _apply_preset(preset: dict) -> None:
     st.session_state["tier"] = preset["tier"]
 
 
+def _is_llm_degraded(state: dict) -> bool:
+    fallback_info = state.get("fallback_info") or []
+    if any(bool(getattr(item, "is_degraded", False)) for item in fallback_info):
+        return True
+    errors = state.get("errors") or []
+    return any("fallback" in str(e).lower() or "offline" in str(e).lower() or "degraded" in str(e).lower() for e in errors)
+
+
+def _render_status_badges(state: dict) -> None:
+    """Display unmistakable, honest status badges for geometry, compliance, LLM, and cost."""
+    critic = state.get("best_critic_result") or state.get("critic_result")
+    comp = state.get("compliance")
+    term = str(state.get("terminal_status") or determine_terminal_status(state))
+    badges: list[str] = []
+
+    if term == "INFEASIBLE":
+        badges.append(":red-badge[:material/block: INFEASIBLE]")
+    elif term == "FAILED" or (critic is not None and (not critic.passed or critic.hard_errors > 0)):
+        badges.append(":red-badge[:material/error: FAILED]")
+    elif term == "PASSED" and critic is not None and critic.passed and critic.hard_errors == 0:
+        badges.append(":green-badge[:material/verified: VALIDATED (geometry only)]")
+    else:
+        badges.append(":gray-badge[:material/help: UNVERIFIED]")
+
+    sb_eval = getattr(comp, "setback_evaluation", None) if comp is not None else None
+    comp_status = str(getattr(comp, "compliance_status", "UNVERIFIED") or "UNVERIFIED") if comp is not None else "UNVERIFIED"
+    if sb_eval is None or getattr(sb_eval, "source_mode", "") == "conceptual_default":
+        badges.append(":orange-badge[:material/science: CONCEPTUAL (ASSUMPTIONS)]")
+    elif getattr(sb_eval, "source_mode", "") == "missing":
+        badges.append(":gray-badge[:material/help: UNVERIFIED]")
+    elif getattr(sb_eval, "source_mode", "") == "user_supplied":
+        badges.append(":blue-badge[:material/edit: USER_SUPPLIED SETBACKS]")
+
+    if comp_status == "HUMAN_REVIEW_REQUIRED":
+        badges.append(":orange-badge[:material/person_check: HUMAN_REVIEW_REQUIRED]")
+    elif comp_status == "UNVERIFIED":
+        badges.append(":gray-badge[:material/policy: UNVERIFIED]")
+    elif comp_status == "FAIL":
+        badges.append(":red-badge[:material/gpp_bad: COMPLIANCE FAIL]")
+
+    if _is_llm_degraded(state):
+        badges.append(":orange-badge[:material/warning: LLM FALLBACK / DEGRADED]")
+
+    cost = getattr(comp, "cost", None) if comp is not None else None
+    cost_status = str(getattr(cost, "status", "INSUFFICIENT_COST_DATA") or "INSUFFICIENT_COST_DATA")
+    if cost_status == "USER_SUPPLIED":
+        badges.append(":blue-badge[:material/edit: USER_SUPPLIED COST]")
+    elif cost_status == "INSUFFICIENT_COST_DATA":
+        badges.append(":red-badge[:material/money_off: INSUFFICIENT_COST_DATA]")
+    elif cost_status == "VERIFIED":
+        badges.append(":green-badge[:material/payments: VERIFIED COST SOURCE]")
+
+    st.markdown(" ".join(badges))
+    st.caption(
+        "Conceptual spatial planning aid only — requires licensed architect/engineer review and "
+        "local statutory verification before any permit submission or construction."
+    )
+
+
 settings = get_settings()
 store = get_knowledge_store()
 
@@ -111,11 +171,25 @@ st.session_state.setdefault("cap_human_scale", True)
 st.session_state.setdefault("layout_variant", 0)
 st.session_state.setdefault("solver_engine", "auto")
 st.session_state.setdefault("floors_count", 1)
+st.session_state.setdefault("use_user_setbacks", False)
+st.session_state.setdefault("sb_front", 5.0)
+st.session_state.setdefault("sb_rear", 3.0)
+st.session_state.setdefault("sb_left", 2.5)
+st.session_state.setdefault("sb_right", 2.5)
+st.session_state.setdefault("jurisdiction_label", "")
+st.session_state.setdefault("use_user_rates", False)
+st.session_state.setdefault("user_rate_low", 1850.0)
+st.session_state.setdefault("user_rate_high", 2350.0)
 
 st.title("ArchAgent — Offline floor plan studio")
 st.caption(
     "100% local & offline (Ollama + LangGraph + ChromaDB + OR-Tools CP-SAT / Spine-BSP + SVG/PNG/DXF/PDF + Three.js 3D)  •  "
-    "Indian residential norms (Single-floor, G+1 Duplex & G+2 Triplex)"
+    "Indian residential conceptual norms (Single-floor, G+1 Duplex & G+2 Triplex)"
+)
+st.info(
+    "**CONCEPTUAL (ASSUMPTIONS) mode:** Default setbacks, room dimensions, and indicative cost rates are "
+    "engineering assumptions for early-stage planning — verify locally with a licensed architect/engineer.",
+    icon=":material/science:",
 )
 
 with st.sidebar:
@@ -182,7 +256,7 @@ with st.sidebar:
         step=0.5,
         key="ceiling_ht",
         on_change="ignore",
-        help="Standard NBC 2016 Indian residential range is 9.0–12.0 ft.",
+        help="Indicative engineering reference range is 9.0–12.0 ft (verify against local bye-laws).",
     )
     ceil_std_warn = check_ceiling_height_standard(float(ceiling_ht))
     if ceil_std_warn:
@@ -248,6 +322,39 @@ with st.sidebar:
         key="floors_count",
         on_change="ignore",
     )
+    with st.expander("Conceptual setback overrides (ft)", expanded=False):
+        st.caption(
+            "By default ArchAgent uses conceptual setback assumptions. "
+            "Enable below to pass your own local-authority setbacks into Agent 2 and feasibility checks."
+        )
+        use_user_setbacks = st.toggle(
+            "Use custom user-supplied setbacks",
+            key="use_user_setbacks",
+            on_change="ignore",
+        )
+        sb_c1, sb_c2 = st.columns(2)
+        sb_front = sb_c1.number_input("Front (ft)", min_value=0.0, max_value=40.0, step=0.5, key="sb_front", on_change="ignore")
+        sb_rear = sb_c2.number_input("Rear (ft)", min_value=0.0, max_value=40.0, step=0.5, key="sb_rear", on_change="ignore")
+        sb_left = sb_c1.number_input("Left (ft)", min_value=0.0, max_value=30.0, step=0.5, key="sb_left", on_change="ignore")
+        sb_right = sb_c2.number_input("Right (ft)", min_value=0.0, max_value=30.0, step=0.5, key="sb_right", on_change="ignore")
+    with st.expander("Jurisdiction & custom cost rates", expanded=False):
+        st.caption(
+            "Optional manual metadata filter (no auto-detection) and user-supplied turnkey INR/sq.ft rates."
+        )
+        jurisdiction_label = st.text_input(
+            "Jurisdiction / city filter (optional)",
+            key="jurisdiction_label",
+            on_change="ignore",
+            placeholder="e.g., Karnataka, Bengaluru, India",
+        )
+        use_user_rates = st.toggle(
+            "Override cost with custom INR/sq.ft range",
+            key="use_user_rates",
+            on_change="ignore",
+        )
+        rc1, rc2 = st.columns(2)
+        user_rate_low = rc1.number_input("Min rate", min_value=0.0, max_value=20000.0, step=50.0, key="user_rate_low", on_change="ignore")
+        user_rate_high = rc2.number_input("Max rate", min_value=0.0, max_value=20000.0, step=50.0, key="user_rate_high", on_change="ignore")
     st.info("Scope: **Single-floor, G+1 Duplex & G+2 Triplex** supported.", icon=":material/layers:")
 
 st.subheader("Describe your home")
@@ -277,6 +384,16 @@ gen_clicked = st.button(
 
 def _execute_generation(prompt_to_run: str) -> None:
     budget_inr = float(budget_lakhs) * 100_000.0 if float(budget_lakhs) > 0 else None
+    custom_sb = (
+        Setbacks(
+            front_ft=float(sb_front),
+            rear_ft=float(sb_rear),
+            left_ft=float(sb_left),
+            right_ft=float(sb_right),
+        )
+        if use_user_setbacks
+        else None
+    )
     ui_params = UIParameters(
         plot_width_ft=float(plot_w),
         plot_length_ft=float(plot_l),
@@ -291,6 +408,10 @@ def _execute_generation(prompt_to_run: str) -> None:
         cap_human_scale=bool(cap_scale),
         layout_variant=int(selected_variant),
         solver_engine=selected_solver,
+        user_setbacks=custom_sb,
+        jurisdiction=str(jurisdiction_label or "").strip(),
+        user_rate_low=float(user_rate_low) if use_user_rates and float(user_rate_high) >= float(user_rate_low) > 0 else None,
+        user_rate_high=float(user_rate_high) if use_user_rates and float(user_rate_high) >= float(user_rate_low) > 0 else None,
     )
 
     status_box = st.status("Running 4-agent LangGraph workflow locally...", expanded=True)
@@ -340,6 +461,8 @@ def _execute_generation(prompt_to_run: str) -> None:
         three_html = render_threejs_html(layout, height_px=620)
         layout_json = layout.model_dump_json(indent=2)
         kb_fp = (store.read_manifest() or {}).get("fingerprint", "")
+        term_status = str(final_state.get("terminal_status") or determine_terminal_status(final_state))
+        fallback_info = final_state.get("fallback_info") or []
         saved_dir = export_run_bundle(
             settings.output_dir,
             raw_prompt=prompt_to_run,
@@ -355,6 +478,11 @@ def _execute_generation(prompt_to_run: str) -> None:
             critic=critic,
             critic_history=final_state.get("critic_history"),
             kb_fingerprint=str(kb_fp),
+            terminal_status=term_status,
+            compliance_status=getattr(compliance, "compliance_status", None) if compliance else None,
+            llm_degraded=_is_llm_degraded(final_state),
+            cost_status=getattr(compliance.cost, "status", None) if (compliance and getattr(compliance, "cost", None)) else None,
+            fallback_info=fallback_info,
         )
 
         st.session_state["last_state"] = final_state
@@ -370,11 +498,32 @@ def _execute_generation(prompt_to_run: str) -> None:
         st.session_state["last_json"] = layout_json
         st.session_state["last_saved_dir"] = str(saved_dir)
 
-        status_box.update(
-            label=f"Complete! Best score: {critic.score:.0f}/100 — saved to {saved_dir.name}",
-            state="complete",
-            expanded=False,
-        )
+        if term_status == "INFEASIBLE":
+            status_box.update(
+                label=f"INFEASIBLE — plot cannot satisfy constraints — saved to {saved_dir.name}",
+                state="error",
+                expanded=True,
+            )
+        elif term_status == "FAILED" or (critic is not None and (not critic.passed or critic.hard_errors > 0)):
+            err_ct = critic.hard_errors if critic is not None else 0
+            sc_txt = f"{critic.score:.0f}/100" if critic is not None else "—"
+            status_box.update(
+                label=f"FAILED ({err_ct} hard error(s), score {sc_txt}) — saved to {saved_dir.name}",
+                state="error",
+                expanded=True,
+            )
+        elif term_status == "PASSED" and critic is not None:
+            status_box.update(
+                label=f"VALIDATED (geometry only): {critic.score:.0f}/100 — saved to {saved_dir.name}",
+                state="complete",
+                expanded=False,
+            )
+        else:
+            status_box.update(
+                label=f"UNVERIFIED — saved to {saved_dir.name}",
+                state="complete",
+                expanded=False,
+            )
     else:
         status_box.update(label="Generation failed — see warnings.", state="error")
 
@@ -385,21 +534,36 @@ if gen_clicked:
     if not raw_prompt.strip():
         st.warning("Enter a short description of your house before generating.")
     else:
-        max_legal = compute_buildable_bounds(
-            float(plot_w),
-            float(plot_l),
-            compute_setbacks(float(plot_w), float(plot_l)),
-        ).area_sqft
-        preview_intent = parse_spatial_intent(raw_prompt, facing=facing, max_legal_buildable_sqft=max_legal)
-        clar_qs = detect_clarification_questions(raw_prompt)
-        if clar_qs:
-            st.session_state["pending_clarify_prompt"] = raw_prompt
-            st.session_state["pending_clarify_qs"] = [q.model_dump() for q in clar_qs]
-        elif preview_intent.total_area_exceeds_buildable:
-            st.session_state["pending_area_conflict"] = preview_intent.area_conflict_message
-            st.session_state["pending_area_prompt"] = raw_prompt
+        preview_sb = (
+            Setbacks(
+                front_ft=float(sb_front),
+                rear_ft=float(sb_rear),
+                left_ft=float(sb_left),
+                right_ft=float(sb_right),
+            )
+            if use_user_setbacks
+            else compute_setbacks(float(plot_w), float(plot_l))
+        )
+        raw_bw = float(plot_w) - preview_sb.left_ft - preview_sb.right_ft
+        raw_bh = float(plot_l) - preview_sb.front_ft - preview_sb.rear_ft
+        if raw_bw <= 0.0 or raw_bh <= 0.0:
+            st.error(
+                f"INFEASIBLE: Setbacks consume the plot (remaining {raw_bw:.1f} × {raw_bh:.1f} ft). "
+                "Reduce setbacks or enlarge the plot before generating.",
+                icon=":material/block:",
+            )
         else:
-            _execute_generation(raw_prompt)
+            max_conceptual = compute_buildable_bounds(float(plot_w), float(plot_l), preview_sb).area_sqft
+            preview_intent = parse_spatial_intent(raw_prompt, facing=facing, max_legal_buildable_sqft=max_conceptual)
+            clar_qs = detect_clarification_questions(raw_prompt)
+            if clar_qs:
+                st.session_state["pending_clarify_prompt"] = raw_prompt
+                st.session_state["pending_clarify_qs"] = [q.model_dump() for q in clar_qs]
+            elif preview_intent.total_area_exceeds_buildable:
+                st.session_state["pending_area_conflict"] = preview_intent.area_conflict_message
+                st.session_state["pending_area_prompt"] = raw_prompt
+            else:
+                _execute_generation(raw_prompt)
 
 # Inline Clarifying Questions card when prompt is vague/under-specified
 if st.session_state.get("pending_clarify_prompt") and st.session_state.get("pending_clarify_qs"):
@@ -441,11 +605,15 @@ if st.session_state.get("pending_clarify_prompt") and st.session_state.get("pend
             st.session_state["pending_clarify_prompt"] = None
             st.rerun()
 
-# Clear blocking alert when requested total built-up area exceeds legal setback limit
+# Clear blocking alert when requested total built-up area exceeds setback-adjusted buildable limit
 if st.session_state.get("pending_area_conflict"):
-    st.error(st.session_state["pending_area_conflict"], title="Exceeds legal buildable area", icon=":material/warning:")
+    st.error(
+        html.escape(str(st.session_state["pending_area_conflict"])),
+        title="Exceeds setback-adjusted buildable area",
+        icon=":material/warning:",
+    )
     col_fix1, col_fix2 = st.columns([2, 1])
-    if col_fix1.button("Generate at maximum legal buildable area instead", type="primary", width="stretch"):
+    if col_fix1.button("Generate at maximum setback-adjusted buildable area instead", type="primary", width="stretch"):
         p_run = st.session_state.get("pending_area_prompt", raw_prompt)
         st.session_state["pending_area_conflict"] = None
         _execute_generation(p_run)
@@ -454,6 +622,10 @@ if st.session_state.get("pending_area_conflict"):
         st.rerun()
 
 # Dynamic tabs with on_change="rerun" so the heavy Three.js iframe ONLY renders when its tab is active!
+state = st.session_state.get("last_state")
+if state:
+    _render_status_badges(state)
+
 tab_2d, tab_3d, tab_comp, tab_brief, tab_critic, tab_kb = st.tabs(
     [
         "2D blueprint",
@@ -466,8 +638,6 @@ tab_2d, tab_3d, tab_comp, tab_brief, tab_critic, tab_kb = st.tabs(
     on_change="rerun",
     key="active_view_tab",
 )
-
-state = st.session_state.get("last_state")
 
 if tab_2d.open:
     with tab_2d:
@@ -569,14 +739,34 @@ if tab_comp.open:
             if comp.zoning_template_name:
                 st.success(f"Matched RAG zoning template: **{comp.zoning_template_name}**", icon=":material/grid_view:")
             st.markdown(f"**Summary:** {comp.summary}")
+            cost_status = str(getattr(comp.cost, "status", "INSUFFICIENT_COST_DATA") or "INSUFFICIENT_COST_DATA")
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Ground coverage", f"{comp.ground_coverage_pct:.1f}%")
             c2.metric("Estimated FAR", f"{comp.estimated_far:.2f}")
-            c3.metric("Cost low (INR)", f"{comp.cost.total_low_inr / 1e5:.1f} L")
-            c4.metric("Cost high (INR)", f"{comp.cost.total_high_inr / 1e5:.1f} L")
+            if cost_status == "INSUFFICIENT_COST_DATA":
+                c3.metric("Cost low (INR)", "N/A")
+                c4.metric("Cost high (INR)", "N/A")
+                st.warning(
+                    "**INSUFFICIENT_COST_DATA:** No valid local rate table or user-supplied rate was available.",
+                    icon=":material/money_off:",
+                )
+            else:
+                c3.metric("Cost low (INR)", f"{comp.cost.total_low_inr / 1e5:.1f} L")
+                c4.metric("Cost high (INR)", f"{comp.cost.total_high_inr / 1e5:.1f} L")
+                if cost_status == "USER_SUPPLIED":
+                    st.info("Cost estimate uses **USER_SUPPLIED COST** inputs.", icon=":material/edit:")
 
             sb = comp.setbacks
-            st.subheader("Mandatory setbacks (ft)")
+            sb_eval = getattr(comp, "setback_evaluation", None)
+            sb_mode = getattr(sb_eval, "source_mode", "conceptual_default") if sb_eval else "conceptual_default"
+            sb_heading = (
+                "User-supplied setbacks (ft)"
+                if sb_mode == "user_supplied"
+                else "Conceptual / unverified setback assumptions (ft)"
+            )
+            st.subheader(sb_heading)
+            if sb_eval and not sb_eval.is_feasible:
+                st.error(f"INFEASIBLE: {sb_eval.infeasible_reason}", icon=":material/block:")
             st.table(
                 pd.DataFrame(
                     [
@@ -585,25 +775,53 @@ if tab_comp.open:
                             "Rear": sb.rear_ft,
                             "Left": sb.left_ft,
                             "Right": sb.right_ft,
-                            "Buildable Width": comp.buildable.width,
-                            "Buildable Length": comp.buildable.height,
+                            "Buildable Width": comp.buildable.width if comp.buildable is not None else "INFEASIBLE (≤ 0)",
+                            "Buildable Length": comp.buildable.height if comp.buildable is not None else "INFEASIBLE (≤ 0)",
                         }
                     ]
                 )
             )
 
+            rule_evals = getattr(comp, "rule_evaluations", None) or []
+            if rule_evals:
+                st.subheader("Per-rule evaluation audit")
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Rule": re_item.rule_id,
+                                "Category": re_item.category,
+                                "Status": re_item.status,
+                                "Provenance": re_item.provenance,
+                                "Measured": re_item.measured_value if re_item.measured_value is not None else "—",
+                                "Required": re_item.required_value if re_item.required_value is not None else "—",
+                                "Source": re_item.source_file or "—",
+                                "Page": re_item.page_number if re_item.page_number is not None else "—",
+                                "Notes": re_item.notes,
+                            }
+                            for re_item in rule_evals
+                        ]
+                    ),
+                    alt="Per-rule compliance evaluation and provenance",
+                    width="stretch",
+                    hide_index=True,
+                )
+
             st.subheader("Indicative INR cost allocation")
-            st.dataframe(
-                pd.DataFrame(
-                    [
-                        {"Category": k, "Estimated amount (INR)": f"₹ {v:,.0f}"}
-                        for k, v in comp.cost.categories_inr.items()
-                    ]
-                ),
-                alt="Turnkey construction cost breakdown in INR",
-                width="stretch",
-                hide_index=True,
-            )
+            if comp.cost.categories_inr and cost_status != "INSUFFICIENT_COST_DATA":
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {"Category": k, "Estimated amount (INR)": f"₹ {v:,.0f}"}
+                            for k, v in comp.cost.categories_inr.items()
+                        ]
+                    ),
+                    alt="Indicative construction cost breakdown in INR",
+                    width="stretch",
+                    hide_index=True,
+                )
+            else:
+                st.caption("No itemized breakdown shown because verified/user-supplied cost rates are unavailable.")
 
             st.subheader("Compliance flags & orientation tips")
             for flag in comp.compliance_flags:
@@ -617,9 +835,29 @@ if tab_comp.open:
                     "Open the **Knowledge base** tab and click **Rebuild ChromaDB Index Offline** to index new PDFs.",
                     icon=":material/sync_problem:",
                 )
+            ret_diags = getattr(comp, "retrieval_diagnostics", None) or []
+            if ret_diags:
+                st.subheader("RAG retrieval diagnostics")
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Category": d.category,
+                                "Mode": d.mode,
+                                "Hits": d.hit_count,
+                                "Top score": round(d.top_score, 4) if d.top_score is not None else "—",
+                                "Notes": d.notes or d.error,
+                            }
+                            for d in ret_diags
+                        ]
+                    ),
+                    alt="Local RAG retrieval mode diagnostics",
+                    width="stretch",
+                    hide_index=True,
+                )
             st.subheader("Local RAG citations (ChromaDB)")
             for cit in comp.citations:
-                badge = "Official PDF" if cit.source_kind == "official" else "Indicative sample"
+                badge = "Registry-verified official PDF" if cit.source_kind == "official" else "Indicative / unverified"
                 with st.expander(f"[{badge}] [{cit.category}] {cit.source_file} — {cit.section}"):
                     st.write(cit.excerpt)
         else:
@@ -795,6 +1033,28 @@ if tab_critic.open:
                             st.write(f"**[{iss.severity.upper()}] `{iss.code}`** — {iss.message}")
                             if iss.suggested_fix:
                                 st.caption(f"Suggested fix: {iss.suggested_fix}")
+            fallback_info = state.get("fallback_info") or []
+            if fallback_info:
+                st.subheader("Agent LLM fallback diagnostics")
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Agent": f.agent_name,
+                                "Model": f.model_attempted,
+                                "Available": "YES" if f.available else "NO",
+                                "Structured OK": "YES" if f.structured_ok else "NO",
+                                "Degraded": "YES" if f.is_degraded else "NO",
+                                "Fallback path": f.fallback_path or "—",
+                                "Reason": f.fallback_reason or "—",
+                            }
+                            for f in fallback_info
+                        ]
+                    ),
+                    alt="Structured LLM fallback diagnostics per agent",
+                    width="stretch",
+                    hide_index=True,
+                )
             if state.get("errors"):
                 st.subheader("Fallback / warning notes")
                 for e in state["errors"]:
