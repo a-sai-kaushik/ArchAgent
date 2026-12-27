@@ -47,7 +47,7 @@ Double-click **`run.bat`**, or run:
 ```powershell
 .venv\Scripts\streamlit.exe run src\archagent\app.py
 ```
-Opens locally at `http://localhost:8501`. You can inspect conceptual defaults or supply custom setback values in the sidebar (plumbed end-to-end as `user_supplied` into Agent 2).
+Opens locally at `http://localhost:8501`. You can inspect conceptual defaults or expand optional sidebar controls to supply custom setbacks (`user_supplied`), a manual **jurisdiction metadata filter** (no auto-detection), and custom **INR/sq.ft cost rate ranges** (`USER_SUPPLIED`).
 
 ---
 
@@ -84,12 +84,13 @@ Add `--check-kb` to also enforce `data/chroma_db/kb_manifest.json` freshness aga
 ## Stack & Hard Constraints
 - **100% Offline:** Zero cloud LLM APIs, zero external CDNs, ChromaDB telemetry disabled.
 - **Local LLM:** Ollama (`http://localhost:11434`) — default `llama3.1:8b` + `nomic-embed-text` embeddings.
-- **Multi-Agent Graph:** LangGraph cyclic `StateGraph` (4 specialist agents + `finalize_status` node + strict lexicographic best-layout tracking).
+- **Multi-Agent Graph:** LangGraph cyclic `StateGraph` (4 specialist agents + `finalize_status` node + strict lexicographic best-layout tracking + duplicate hard-error loop exit + `ZoningPlan.assignments` `min_length=1` retry guard).
+- **KB & RAG Safety:** `source_registry.json` provenance, 50 MB / corrupt-PDF safety guards, page-level metadata, keyword-prioritized chunking, optional manual `jurisdiction`/`source_kinds` filters, staged atomic ChromaDB rebuild (`manifest v1.1`).
 - **Geometry:** Shapely + Google OR-Tools CP-SAT & Staggered Spine-BSP / Open-Hub solvers + G+1/G+2 aligned staircase multi-floor splitting + per-floor pass-through privacy BFS.
 - **2D / 3D Consistency:** SVG (`svgwrite`), PNG (`matplotlib` 300 DPI), AutoCAD R2018 DXF (`ezdxf`), A3 PDF (`reportlab`), and Three.js r147 (vendored in `src/archagent/viz/assets/`) all consume the same `FloorPlanLayout` JSON.
 
 ### Standardized Export Bundle (`outputs/plan_YYYYMMDD_HHMMSS_<6hex>/`)
-Written atomically via temp staging + rename (`manifest.json` schema v1.2 with per-file `sha256`, `size_bytes`, `git_commit`, `terminal_status`, `compliance_status`, `llm_degraded`, `cost_status`, `geometry_validation_status`):
+Written atomically via temp staging + rename (`manifest.json` schema v1.2 with `resolved_floors`, per-file `sha256`, `size_bytes`, `git_commit`, `terminal_status`, `compliance_status`, `llm_degraded`, `cost_status`, `geometry_validation_status`):
 - `manifest.json`, `brief.json`, `compliance.json`, `layout.json`, `critic.json`
 - `blueprint.svg`, `blueprint.png`, `blueprint.dxf`, `presentation_sheet.pdf`, `model_3d.html`
 
