@@ -15,7 +15,7 @@ from archagent.schemas import (
     UIParameters,
 )
 
-BUNDLE_SCHEMA_VERSION = "1.0"
+BUNDLE_SCHEMA_VERSION = "1.1"
 
 
 def export_run_bundle(
@@ -27,13 +27,15 @@ def export_run_bundle(
     svg_str: str,
     png_bytes: bytes,
     three_html: str,
+    dxf_bytes: bytes | None = None,
+    pdf_bytes: bytes | None = None,
     brief: ArchitecturalBrief | None = None,
     compliance: ComplianceReport | None = None,
     critic: CriticResult | None = None,
     critic_history: list[CriticAttempt] | None = None,
     kb_fingerprint: str = "",
 ) -> Path:
-    """Write the standardized 8-file ArchAgent output bundle under `outputs/plan_YYYYMMDD_HHMMSS/`."""
+    """Write the standardized ArchAgent output bundle under `outputs/plan_YYYYMMDD_HHMMSS/`."""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = out_dir / f"plan_{stamp}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -43,6 +45,23 @@ def export_run_bundle(
     (run_dir / "blueprint.svg").write_text(svg_str, encoding="utf-8")
     (run_dir / "blueprint.png").write_bytes(png_bytes)
     (run_dir / "model_3d.html").write_text(three_html, encoding="utf-8")
+
+    files = [
+        "manifest.json",
+        "brief.json",
+        "compliance.json",
+        "layout.json",
+        "critic.json",
+        "blueprint.svg",
+        "blueprint.png",
+        "model_3d.html",
+    ]
+    if dxf_bytes is not None:
+        (run_dir / "blueprint.dxf").write_bytes(dxf_bytes)
+        files.append("blueprint.dxf")
+    if pdf_bytes is not None:
+        (run_dir / "presentation_sheet.pdf").write_bytes(pdf_bytes)
+        files.append("presentation_sheet.pdf")
 
     (run_dir / "brief.json").write_text(
         brief.model_dump_json(indent=2) if brief is not None else "{}",
@@ -68,16 +87,7 @@ def export_run_bundle(
         "critic_passed": critic.passed if critic is not None else None,
         "room_count": len(layout.rooms),
         "kb_fingerprint": kb_fingerprint,
-        "files": [
-            "manifest.json",
-            "brief.json",
-            "compliance.json",
-            "layout.json",
-            "critic.json",
-            "blueprint.svg",
-            "blueprint.png",
-            "model_3d.html",
-        ],
+        "files": files,
     }
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return run_dir

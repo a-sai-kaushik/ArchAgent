@@ -135,10 +135,11 @@ def run_layout_generator(state: ArchAgentState, llm_override=None) -> dict:
         ext_thickness_ft=settings.exterior_wall_thickness_ft,
         int_thickness_ft=settings.interior_wall_thickness_ft,
         cap_human_scale=ui.cap_human_scale if ui else True,
+        solver_engine=ui.solver_engine if ui else "auto",
     )
 
     logs.append(
-        f"Agent 3 (Spine-BSP Solver, attempt {iteration}): Placed {len(layout.rooms)} room(s) "
+        f"Agent 3 ({layout.solver_name}, attempt {iteration}): Placed {len(layout.rooms)} room(s) "
         f"(incl. circulation), {len(layout.doors)} opening(s), envelope {layout.active_envelope.width:.1f}x{layout.active_envelope.height:.1f} ft."
     )
     return {

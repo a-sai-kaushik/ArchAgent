@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 Direction = Literal["N", "S", "E", "W", "NE", "NW", "SE", "SW"]
 FinishTier = Literal["basic", "standard", "luxury"]
+SolverEngine = Literal["auto", "ortools", "spine_bsp"]
 RoomType = Literal[
     "living",
     "dining",
@@ -68,6 +69,10 @@ class UIParameters(BaseModel):
         ge=0,
         le=3,
         description="Architectural topology variant (0..3) so different prompts/clicks produce distinct plans.",
+    )
+    solver_engine: SolverEngine = Field(
+        default="auto",
+        description="Layout packing engine: auto (OR-Tools CP-SAT with Spine-BSP fallback), ortools, or spine_bsp.",
     )
 
 

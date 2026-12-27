@@ -20,9 +20,11 @@ from archagent.export_bundle import export_run_bundle  # noqa: E402
 from archagent.graph import run_workflow  # noqa: E402
 from archagent.rag.rules_engine import compute_buildable_bounds, compute_setbacks  # noqa: E402
 from archagent.rag.store import LocalKnowledgeStore  # noqa: E402
-from archagent.schemas import Direction, FinishTier, UIParameters  # noqa: E402
+from archagent.schemas import Direction, FinishTier, SolverEngine, UIParameters  # noqa: E402
 from archagent.standards import check_ceiling_height_standard  # noqa: E402
+from archagent.viz.dxf_exporter import render_blueprint_dxf  # noqa: E402
 from archagent.viz.model_3d import ASSETS_DIR, render_threejs_html  # noqa: E402
+from archagent.viz.pdf_exporter import render_blueprint_pdf  # noqa: E402
 from archagent.viz.png_exporter import render_blueprint_png  # noqa: E402
 from archagent.viz.svg_renderer import render_blueprint_svg  # noqa: E402
 
@@ -107,6 +109,7 @@ st.session_state.setdefault("max_iter", 4)
 st.session_state.setdefault("strict_room_lock", True)
 st.session_state.setdefault("cap_human_scale", True)
 st.session_state.setdefault("layout_variant", 0)
+st.session_state.setdefault("solver_engine", "auto")
 
 st.title("ArchAgent — Offline floor plan studio")
 st.caption(
@@ -216,6 +219,19 @@ with st.sidebar:
         on_change="ignore",
     )
 
+    solver_labels = {
+        "auto": "Auto (OR-Tools CP-SAT + Spine-BSP fallback)",
+        "ortools": "OR-Tools CP-SAT (exact constraints)",
+        "spine_bsp": "Staggered Spine-BSP (classic fast)",
+    }
+    selected_solver: SolverEngine = st.selectbox(  # type: ignore[assignment]
+        "Layout solver engine",
+        options=["auto", "ortools", "spine_bsp"],
+        format_func=lambda s: solver_labels[s],
+        key="solver_engine",
+        on_change="ignore",
+    )
+
     chat_models = [m for m in installed_models if "embed" not in m.lower()] or [settings.llm_model]
     default_idx = next((i for i, m in enumerate(chat_models) if m.startswith(settings.llm_model)), 0)
     selected_model = st.selectbox(
@@ -266,6 +282,7 @@ def _execute_generation(prompt_to_run: str) -> None:
         strict_room_lock=bool(strict_lock),
         cap_human_scale=bool(cap_scale),
         layout_variant=int(selected_variant),
+        solver_engine=selected_solver,
     )
 
     status_box = st.status("Running 4-agent LangGraph workflow locally...", expanded=True)
@@ -292,9 +309,17 @@ def _execute_generation(prompt_to_run: str) -> None:
     compliance = final_state.get("compliance")
 
     if layout:
-        status_box.write("Rendering 2D SVG/PNG blueprint & offline Three.js 3D scene...")
+        status_box.write("Rendering 2D SVG/PNG/DXF/PDF blueprint & offline Three.js 3D scene...")
         svg_str = render_blueprint_svg(layout, compliance=compliance, critic=critic)
         png_bytes = render_blueprint_png(layout, critic=critic)
+        dxf_bytes = render_blueprint_dxf(layout)
+        pdf_bytes = render_blueprint_pdf(
+            layout,
+            png_bytes,
+            compliance=compliance,
+            critic=critic,
+            prompt_summary=prompt_to_run,
+        )
         three_html = render_threejs_html(layout, height_px=620)
         layout_json = layout.model_dump_json(indent=2)
         kb_fp = (store.read_manifest() or {}).get("fingerprint", "")
@@ -306,6 +331,8 @@ def _execute_generation(prompt_to_run: str) -> None:
             svg_str=svg_str,
             png_bytes=png_bytes,
             three_html=three_html,
+            dxf_bytes=dxf_bytes,
+            pdf_bytes=pdf_bytes,
             brief=final_state.get("brief"),
             compliance=compliance,
             critic=critic,
@@ -317,6 +344,8 @@ def _execute_generation(prompt_to_run: str) -> None:
         st.session_state["last_svg"] = svg_str
         st.session_state["last_b64_svg"] = base64.b64encode(svg_str.encode("utf-8")).decode("ascii")
         st.session_state["last_png"] = png_bytes
+        st.session_state["last_dxf"] = dxf_bytes
+        st.session_state["last_pdf"] = pdf_bytes
         st.session_state["last_3d_html"] = three_html
         st.session_state["last_json"] = layout_json
         st.session_state["last_saved_dir"] = str(saved_dir)
@@ -440,7 +469,7 @@ if tab_2d.open:
                 unsafe_allow_html=True,
             )
 
-            d1, d2, d3 = st.columns(3)
+            d1, d2, d3, d4, d5 = st.columns(5)
             d1.download_button(
                 "Download SVG",
                 data=st.session_state["last_svg"],
@@ -456,7 +485,21 @@ if tab_2d.open:
                 width="stretch",
             )
             d3.download_button(
-                "Download layout JSON",
+                "Download DXF (CAD)",
+                data=st.session_state["last_dxf"],
+                file_name="archagent_blueprint.dxf",
+                mime="application/dxf",
+                width="stretch",
+            )
+            d4.download_button(
+                "Download PDF sheet",
+                data=st.session_state["last_pdf"],
+                file_name="archagent_presentation_sheet.pdf",
+                mime="application/pdf",
+                width="stretch",
+            )
+            d5.download_button(
+                "Download JSON",
                 data=st.session_state["last_json"],
                 file_name="archagent_layout.json",
                 mime="application/json",

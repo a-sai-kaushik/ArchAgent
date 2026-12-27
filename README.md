@@ -47,10 +47,10 @@ Opens locally at `http://localhost:8501`.
 Runs `ruff check src tests scripts`, `pytest -q`, the offline/no-CDN audit, and checks `data/chroma_db/kb_manifest.json` freshness against `knowledge_base/`.
 
 ### Standardized Export Bundle (`outputs/plan_YYYYMMDD_HHMMSS/`)
-Each generated plan writes 8 files:
+Each generated plan writes up to 10 files (schema v1.1):
 - `manifest.json` (schema version, prompt, UI params, solver, score, KB fingerprint)
 - `brief.json`, `compliance.json`, `layout.json`, `critic.json`
-- `blueprint.svg`, `blueprint.png`, `model_3d.html`
+- `blueprint.svg`, `blueprint.png`, `blueprint.dxf` (AutoCAD R2018 CAD layers via `ezdxf`), `presentation_sheet.pdf` (A3 printable sheet via `reportlab`), `model_3d.html`
 
 ### Offline Dependency Reproducibility
 - `pyproject.toml` is the dependency source of truth (`requires-python = ">=3.12"`).
