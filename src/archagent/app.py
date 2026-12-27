@@ -110,11 +110,12 @@ st.session_state.setdefault("strict_room_lock", True)
 st.session_state.setdefault("cap_human_scale", True)
 st.session_state.setdefault("layout_variant", 0)
 st.session_state.setdefault("solver_engine", "auto")
+st.session_state.setdefault("floors_count", 1)
 
 st.title("ArchAgent — Offline floor plan studio")
 st.caption(
-    "100% local & offline (Ollama + LangGraph + ChromaDB + Staggered Spine-BSP + SVG/PNG + Three.js 3D)  •  "
-    "Indian residential norms (single-floor MVP)"
+    "100% local & offline (Ollama + LangGraph + ChromaDB + OR-Tools CP-SAT / Spine-BSP + SVG/PNG/DXF/PDF + Three.js 3D)  •  "
+    "Indian residential norms (Single-floor, G+1 Duplex & G+2 Triplex)"
 )
 
 with st.sidebar:
@@ -240,7 +241,14 @@ with st.sidebar:
         index=default_idx,
         on_change="ignore",
     )
-    st.info("Scope: **Single-floor MVP** (duplex stacking comes next).", icon=":material/layers:")
+    floors_count = st.selectbox(
+        "Floors (single / duplex / triplex)",
+        options=[1, 2, 3],
+        format_func=lambda n: "1 (Single Floor)" if n == 1 else ("2 (G+1 Duplex)" if n == 2 else "3 (G+2 Triplex)"),
+        key="floors_count",
+        on_change="ignore",
+    )
+    st.info("Scope: **Single-floor, G+1 Duplex & G+2 Triplex** supported.", icon=":material/layers:")
 
 st.subheader("Describe your home")
 pcols = st.columns(len(PRESETS))
@@ -273,7 +281,7 @@ def _execute_generation(prompt_to_run: str) -> None:
         plot_width_ft=float(plot_w),
         plot_length_ft=float(plot_l),
         facing=facing,
-        floors=1,
+        floors=int(floors_count),
         finish_tier=tier,
         budget_inr=budget_inr,
         ceiling_height_ft=float(ceiling_ht),
@@ -310,12 +318,21 @@ def _execute_generation(prompt_to_run: str) -> None:
 
     if layout:
         status_box.write("Rendering 2D SVG/PNG/DXF/PDF blueprint & offline Three.js 3D scene...")
-        svg_str = render_blueprint_svg(layout, compliance=compliance, critic=critic)
-        png_bytes = render_blueprint_png(layout, critic=critic)
+        floor_svgs: list[tuple[int, str]] = [
+            (f, render_blueprint_svg(layout, compliance=compliance, critic=critic, floor=f))
+            for f in range(layout.floors)
+        ]
+        floor_pngs: list[tuple[int, bytes]] = [
+            (f, render_blueprint_png(layout, critic=critic, floor=f))
+            for f in range(layout.floors)
+        ]
+        svg_str = floor_svgs[0][1]
+        png_bytes = floor_pngs[0][1]
         dxf_bytes = render_blueprint_dxf(layout)
         pdf_bytes = render_blueprint_pdf(
             layout,
             png_bytes,
+            floor_pngs=floor_pngs,
             compliance=compliance,
             critic=critic,
             prompt_summary=prompt_to_run,
@@ -343,6 +360,9 @@ def _execute_generation(prompt_to_run: str) -> None:
         st.session_state["last_state"] = final_state
         st.session_state["last_svg"] = svg_str
         st.session_state["last_b64_svg"] = base64.b64encode(svg_str.encode("utf-8")).decode("ascii")
+        st.session_state["last_floor_b64_svgs"] = [
+            (f, base64.b64encode(s.encode("utf-8")).decode("ascii")) for f, s in floor_svgs
+        ]
         st.session_state["last_png"] = png_bytes
         st.session_state["last_dxf"] = dxf_bytes
         st.session_state["last_pdf"] = pdf_bytes
@@ -462,12 +482,24 @@ if tab_2d.open:
             m3.metric("User rooms", requested_count)
             m4.metric("Critic score", f"{critic.score:.0f}/100" if critic else "—")
 
-            st.markdown(
-                f'<img src="data:image/svg+xml;base64,{st.session_state["last_b64_svg"]}" '
-                f'alt="Generated 2D architectural floor plan blueprint" '
-                f'style="width:100%;height:auto;border:1px solid #cbd5e1;border-radius:8px;background:#fff;" />',
-                unsafe_allow_html=True,
-            )
+            floor_svgs_b64 = st.session_state.get("last_floor_b64_svgs") or [(0, st.session_state["last_b64_svg"])]
+            if len(floor_svgs_b64) > 1:
+                ftabs = st.tabs(["Ground Floor (G)" if f == 0 else f"Floor {f} ({f}F)" for f, _ in floor_svgs_b64])
+                for ftab, (_f, b64s) in zip(ftabs, floor_svgs_b64, strict=False):
+                    with ftab:
+                        st.markdown(
+                            f'<img src="data:image/svg+xml;base64,{b64s}" '
+                            f'alt="Generated 2D architectural floor plan blueprint" '
+                            f'style="width:100%;height:auto;border:1px solid #cbd5e1;border-radius:8px;background:#fff;" />',
+                            unsafe_allow_html=True,
+                        )
+            else:
+                st.markdown(
+                    f'<img src="data:image/svg+xml;base64,{st.session_state["last_b64_svg"]}" '
+                    f'alt="Generated 2D architectural floor plan blueprint" '
+                    f'style="width:100%;height:auto;border:1px solid #cbd5e1;border-radius:8px;background:#fff;" />',
+                    unsafe_allow_html=True,
+                )
 
             d1, d2, d3, d4, d5 = st.columns(5)
             d1.download_button(
@@ -579,9 +611,16 @@ if tab_comp.open:
             for tip in comp.orientation_tips:
                 st.write(f"- {tip}")
 
+            if store.is_index_stale():
+                st.warning(
+                    "Local `knowledge_base/` changed since the last ChromaDB index build. "
+                    "Open the **Knowledge base** tab and click **Rebuild ChromaDB Index Offline** to index new PDFs.",
+                    icon=":material/sync_problem:",
+                )
             st.subheader("Local RAG citations (ChromaDB)")
             for cit in comp.citations:
-                with st.expander(f"[{cit.category}] {cit.source_file} — {cit.section}"):
+                badge = "Official PDF" if cit.source_kind == "official" else "Indicative sample"
+                with st.expander(f"[{badge}] [{cit.category}] {cit.source_file} — {cit.section}"):
                     st.write(cit.excerpt)
         else:
             st.info("No compliance report yet. Generate a floor plan to evaluate setbacks, zoning template, and INR cost.")

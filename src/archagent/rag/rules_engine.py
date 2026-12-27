@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+from archagent.config import get_settings
 from archagent.schemas import (
     ArchitecturalBrief,
     BuildableBounds,
@@ -59,6 +63,26 @@ RATE_TABLE_INR_PER_SQFT: dict[FinishTier, tuple[float, float]] = {
     "luxury": (2600.0, 3600.0),
 }
 
+
+def load_active_rate_table() -> dict[FinishTier, tuple[float, float]]:
+    """Load editable local INR/sq.ft overrides from knowledge_base/cost_sheets/local_rates.json if present."""
+    override_path: Path = get_settings().kb_dir / "cost_sheets" / "local_rates.json"
+    if not override_path.exists():
+        return RATE_TABLE_INR_PER_SQFT
+    try:
+        raw = json.loads(override_path.read_text(encoding="utf-8"))
+        rates = raw.get("rates_inr_per_sqft", {})
+        merged = dict(RATE_TABLE_INR_PER_SQFT)
+        for tier in ("basic", "standard", "luxury"):
+            pair = rates.get(tier)
+            if isinstance(pair, list) and len(pair) == 2:
+                lo, hi = float(pair[0]), float(pair[1])
+                if 500.0 <= lo <= hi <= 20000.0:
+                    merged[tier] = (lo, hi)  # type: ignore[index]
+        return merged
+    except Exception:
+        return RATE_TABLE_INR_PER_SQFT
+
 COST_ALLOCATION_PCT: dict[str, float] = {
     "Foundation & RCC Structure (30%)": 0.30,
     "Masonry, Plaster & Waterproofing (18%)": 0.18,
@@ -75,7 +99,7 @@ def compute_cost_estimate(
     budget_inr: float | None = None,
 ) -> CostBreakdown:
     """Compute deterministic INR construction cost range and itemized breakdown."""
-    rate_low, rate_high = RATE_TABLE_INR_PER_SQFT[finish_tier]
+    rate_low, rate_high = load_active_rate_table()[finish_tier]
     total_low = round(built_up_area_sqft * rate_low, 0)
     total_high = round(built_up_area_sqft * rate_high, 0)
     midpoint = round((total_low + total_high) / 2.0, 0)

@@ -106,6 +106,10 @@ def solve_floor_plan_cpsat(
     int_thickness_ft: float = INTERIOR_WALL_THICKNESS_FT,
     cap_human_scale: bool = True,
     time_limit_s: float = 5.0,
+    pinned_rooms: dict[str, BuildableBounds] | None = None,
+    wet_stack_targets: list[tuple[float, float]] | None = None,
+    is_upper_floor: bool = False,
+    floor_idx: int = 0,
 ) -> FloorPlanLayout | None:
     """Solve a single-floor layout with OR-Tools CP-SAT. Returns None if unavailable or infeasible."""
     try:
@@ -134,15 +138,31 @@ def solve_floor_plan_cpsat(
             if a.room_id in weight_map:
                 weight_map[a.room_id] *= min(1.35, max(0.75, a.area_weight))
 
-    envelope, notes = _compute_human_scale_footprint(
-        rooms,
-        buildable,
-        cap_human_scale=cap_human_scale,
-        allow_hallway=allow_hallway,
-        variant=variant,
-        target_total_sqft=intent.total_built_up_target_sqft if intent else None,
-        style_scale=style_scale,
-    )
+    # When upper-floor pinning is active, solve directly inside the passed envelope box so coordinates match Ground Floor!
+    if pinned_rooms:
+        envelope = buildable
+    else:
+        envelope, notes = _compute_human_scale_footprint(
+            rooms,
+            buildable,
+            cap_human_scale=cap_human_scale,
+            allow_hallway=allow_hallway,
+            variant=variant,
+            target_total_sqft=intent.total_built_up_target_sqft if intent else None,
+            style_scale=style_scale,
+        )
+        # Use the full buildable box if human-scale envelope is slightly tight for strict aspect ratios
+        has_beds_env = any(r.room_type in {"bedroom", "master_bedroom"} for r in rooms)
+        env_w_ft = min(buildable.width, max(envelope.width, 28.0 if has_beds_env else envelope.width))
+        env_h_ft = min(buildable.height, max(envelope.height, 26.0 if has_beds_env else envelope.height))
+        if buildable.height > env_h_ft and env_w_ft > 28.0 and len(rooms) >= 6:
+            env_h_ft = min(buildable.height, max(env_h_ft, round(env_w_ft * 0.92, 2)))
+        env_x = round(buildable.x + round(((buildable.width - env_w_ft) / 2.0) * 4.0) / 4.0, 4)
+        env_y = round(min(envelope.y, buildable.y + buildable.height - env_h_ft), 4)
+        env_y = max(buildable.y, env_y)
+        envelope = BuildableBounds(x=env_x, y=env_y, width=round(env_w_ft, 4), height=round(env_h_ft, 4))
+    if pinned_rooms:
+        notes = []
 
     by_id = {r.id: r for r in rooms}
     beds = [r for r in rooms if r.room_type in {"master_bedroom", "bedroom"}]
@@ -156,15 +176,15 @@ def solve_floor_plan_cpsat(
             else:
                 unattached_toilets.append(r)
 
-    # Insert explicit hallway spine when bedrooms exist and hallway is allowed
     work_specs = list(rooms)
     hall_spec: RoomSpec | None = None
-    if beds and allow_hallway:
+    if beds and allow_hallway and not is_upper_floor:
         hall_w_ft = 4.0 if envelope.width >= 29.0 else 3.5
         hall_spec = RoomSpec(
-            id="hallway_spine",
+            id=f"hallway_spine_f{floor_idx}" if floor_idx > 0 else "hallway_spine",
             name="Hallway / Passage",
             room_type="corridor",
+            floor=floor_idx,
             preferred_zone="back_center",
             target_area_sqft=round(hall_w_ft * 14.0, 1),
             min_width_ft=hall_w_ft,
@@ -172,19 +192,6 @@ def solve_floor_plan_cpsat(
             is_requested=False,
         )
         work_specs.append(hall_spec)
-
-    # Use the full buildable box if human-scale envelope is slightly tight for strict aspect ratios
-    env_w_ft = min(buildable.width, max(envelope.width, 28.0 if beds else envelope.width))
-    env_h_ft = min(buildable.height, max(envelope.height, 26.0 if beds else envelope.height))
-    # Ensure tight living room aspect ratio stays feasible when buildable permits extra depth
-    if buildable.height > env_h_ft and env_w_ft > 28.0 and len(rooms) >= 6:
-        env_h_ft = min(buildable.height, max(env_h_ft, round(env_w_ft * 0.92, 2)))
-
-    # Keep envelope centered horizontally inside buildable
-    env_x = round(buildable.x + round(((buildable.width - env_w_ft) / 2.0) * 4.0) / 4.0, 4)
-    env_y = round(min(envelope.y, buildable.y + buildable.height - env_h_ft), 4)
-    env_y = max(buildable.y, env_y)
-    envelope = BuildableBounds(x=env_x, y=env_y, width=round(env_w_ft, 4), height=round(env_h_ft, 4))
 
     bw = _to_u(envelope.width)
     bh = _to_u(envelope.height)
@@ -198,6 +205,25 @@ def solve_floor_plan_cpsat(
     for r in work_specs:
         min_dim_ft, min_area_ft = MIN_ROOM_NORMS.get(r.room_type, (4.0, 20.0))
         max_svc_ft2 = MAX_SERVICE_AREA_SQFT.get(r.room_type)
+
+        if r.id in (pinned_rooms or {}):
+            pin = pinned_rooms[r.id]  # type: ignore[index]
+            # Use raw round() (not _to_u which clamps >= 1) so pinned staircase at x==envelope.x stays 0.00 ft exact!
+            px = max(0, min(bw - 1, int(round((pin.x - envelope.x) * _UNITS_PER_FT))))
+            py = max(0, min(bh - 1, int(round((pin.y - envelope.y) * _UNITS_PER_FT))))
+            pw = max(1, min(bw - px, int(round(pin.width * _UNITS_PER_FT))))
+            ph = max(1, min(bh - py, int(round(pin.height * _UNITS_PER_FT))))
+            x = model.NewIntVar(px, px, f"{r.id}_x")
+            y = model.NewIntVar(py, py, f"{r.id}_y")
+            w = model.NewIntVar(pw, pw, f"{r.id}_w")
+            h = model.NewIntVar(ph, ph, f"{r.id}_h")
+            x2 = model.NewIntVar(px + pw, px + pw, f"{r.id}_x2")
+            y2 = model.NewIntVar(py + ph, py + ph, f"{r.id}_y2")
+            area = model.NewIntVar(pw * ph, pw * ph, f"{r.id}_area")
+            x_ivs.append(model.NewIntervalVar(x, w, x2, f"{r.id}_xiv"))
+            y_ivs.append(model.NewIntervalVar(y, h, y2, f"{r.id}_yiv"))
+            rv[r.id] = {"spec": r, "x": x, "y": y, "w": w, "h": h, "x2": x2, "y2": y2, "area": area}
+            continue
 
         if r.room_type == "corridor":
             w_lo = _to_u(3.5)
@@ -257,6 +283,25 @@ def solve_floor_plan_cpsat(
 
         # Exact aspect ratio bound (eliminates 3.4:1 living rooms & sliver toilets!)
         max_ratio_x10 = int(round((MAX_ASPECT_RATIO_RELAXED if r.room_type in ASPECT_RATIO_RELAXED else MAX_ASPECT_RATIO_HABITABLE) * 10))
+        if r.id in (pinned_rooms or {}):
+            pin = pinned_rooms[r.id]  # type: ignore[index]
+            # Use raw round() (not _to_u which clamps >= 1) so pinned staircase at x==envelope.x stays 0.00 ft exact!
+            px = max(0, min(bw - 1, int(round((pin.x - envelope.x) * _UNITS_PER_FT))))
+            py = max(0, min(bh - 1, int(round((pin.y - envelope.y) * _UNITS_PER_FT))))
+            pw = max(1, min(bw - px, int(round(pin.width * _UNITS_PER_FT))))
+            ph = max(1, min(bh - py, int(round(pin.height * _UNITS_PER_FT))))
+            x = model.NewIntVar(px, px, f"{r.id}_x")
+            y = model.NewIntVar(py, py, f"{r.id}_y")
+            w = model.NewIntVar(pw, pw, f"{r.id}_w")
+            h = model.NewIntVar(ph, ph, f"{r.id}_h")
+            x2 = model.NewIntVar(px + pw, px + pw, f"{r.id}_x2")
+            y2 = model.NewIntVar(py + ph, py + ph, f"{r.id}_y2")
+            area = model.NewIntVar(pw * ph, pw * ph, f"{r.id}_area")
+            x_ivs.append(model.NewIntervalVar(x, w, x2, f"{r.id}_xiv"))
+            y_ivs.append(model.NewIntervalVar(y, h, y2, f"{r.id}_yiv"))
+            rv[r.id] = {"spec": r, "x": x, "y": y, "w": w, "h": h, "x2": x2, "y2": y2, "area": area}
+            continue
+
         if r.room_type == "corridor":
             max_ratio_x10 = 60
         elif r.room_type in {"toilet", "bathroom"}:
@@ -291,15 +336,16 @@ def solve_floor_plan_cpsat(
 
     min_door_u = _to_u(3.0)
 
-    # Front road-edge anchoring (y == 0)
-    entry_spec = foyer or living or rooms[0]
-    model.Add(rv[entry_spec.id]["y"] == 0)
-    if living:
-        model.Add(rv[living.id]["y"] == 0)
-    if parking:
-        model.Add(rv[parking.id]["y"] == 0)
-    if balcony:
-        model.Add(rv[balcony.id]["y"] == 0)
+    # Front road-edge anchoring (y == 0) only applies on Ground Floor (floor 0)
+    if not is_upper_floor:
+        entry_spec = foyer or living or rooms[0]
+        model.Add(rv[entry_spec.id]["y"] == 0)
+        if living:
+            model.Add(rv[living.id]["y"] == 0)
+        if parking:
+            model.Add(rv[parking.id]["y"] == 0)
+        if balcony:
+            model.Add(rv[balcony.id]["y"] == 0)
 
     # Real-world hierarchy: Living >= largest Bedroom
     if living and beds:
@@ -386,6 +432,14 @@ def solve_floor_plan_cpsat(
             model.Add(t == 1)
             add_e(parent_id, bath_spec.id, "attached_door")
 
+    # Staircase shaft MUST touch the floor's circulation hub (Hallway Spine or Family Lounge) on EVERY floor!
+    for st in [r for r in rooms if r.room_type == "staircase"]:
+        st_hub = hall_spec if hall_spec is not None else hub_spec
+        if st_hub is not None and st_hub.id in rv:
+            t_st = _add_rect_touch_bool(model, f"st_hub_{st.id}", rv[st.id], rv[st_hub.id], min_door_u)
+            model.Add(t_st == 1)
+            add_e(st.id, st_hub.id, "open_arch")
+
     # Compass / positional preferences as high-weight objective terms (always feasible!)
     cx_mid = bw // 2
     cy_mid = bh // 2
@@ -403,6 +457,20 @@ def solve_floor_plan_cpsat(
             elif side == "back":
                 model.Add(v["y"] + v["y2"] >= bh).OnlyEnforceIf(pen.Not())
             obj_terms.append(pen * 2500)
+
+    # Soft wet-wall stacking preference for upper floors (reduces plumbing shaft costs!)
+    if wet_stack_targets:
+        for r in rooms:
+            if r.room_type in {"toilet", "bathroom", "kitchen", "utility"}:
+                v = rv[r.id]
+                tx, ty = wet_stack_targets[0]
+                tx_u = max(0, min(bw, _to_u(tx - envelope.x)))
+                ty_u = max(0, min(bh, _to_u(ty - envelope.y)))
+                dx = model.NewIntVar(0, bw, f"{r.id}_wdx")
+                dy = model.NewIntVar(0, bh, f"{r.id}_wdy")
+                model.AddAbsEquality(dx, v["x"] - tx_u)
+                model.AddAbsEquality(dy, v["y"] - ty_u)
+                obj_terms.append((dx + dy) * 5)
 
     # Compact bounding-box + STRONG zero-dead-space packing objective!
     max_x2 = model.NewIntVar(1, bw, "bbox_x2")
@@ -460,7 +528,7 @@ def solve_floor_plan_cpsat(
                 id=r.id,
                 name=r.name,
                 room_type=r.room_type,
-                floor=0,
+                floor=floor_idx,
                 zone=r.preferred_zone,
                 x=rx,
                 y=ry,
@@ -484,7 +552,7 @@ def solve_floor_plan_cpsat(
         height=round(max_py - min_py, 4),
     )
 
-    walls = _build_walls(placed, actual_env, ext_thickness_ft, int_thickness_ft, floor=0)
+    walls = _build_walls(placed, actual_env, ext_thickness_ft, int_thickness_ft, floor=floor_idx)
     doors, windows, final_edges = _place_connections_and_prune(
         placed,
         actual_env,
@@ -492,6 +560,11 @@ def solve_floor_plan_cpsat(
         high_daylight=high_daylight,
         open_flow=open_flow,
     )
+    if is_upper_floor:
+        doors = [d.model_copy(update={"floor": floor_idx}) for d in doors if not d.is_main_entrance]
+    else:
+        doors = [d.model_copy(update={"floor": floor_idx}) for d in doors]
+    windows = [win.model_copy(update={"floor": floor_idx}) for win in windows]
 
     # Keep compiler-unused mid vars tidy
     _ = (cx_mid, cy_mid)

@@ -32,7 +32,22 @@ def pack_floor_plan(
     cap_human_scale: bool = True,
     solver_engine: SolverEngine = "auto",
 ) -> FloorPlanLayout:
-    """Solve a non-grid, single-entry residential layout via OR-Tools CP-SAT or Spine-BSP fallback."""
+    """Solve a single- or multi-floor residential layout via OR-Tools CP-SAT or Spine-BSP fallback."""
+    if brief.floors > 1:
+        from archagent.geometry.multifloor import solve_multifloor_plan
+
+        return solve_multifloor_plan(
+            brief=brief,
+            setbacks=setbacks,
+            buildable=buildable,
+            zoning=zoning,
+            ceiling_height_ft=ceiling_height_ft,
+            ext_thickness_ft=ext_thickness_ft,
+            int_thickness_ft=int_thickness_ft,
+            cap_human_scale=cap_human_scale,
+            solver_engine=solver_engine,
+        )
+
     if solver_engine in {"auto", "ortools"}:
         from archagent.geometry.cpsat_solver import solve_floor_plan_cpsat
 

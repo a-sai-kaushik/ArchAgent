@@ -20,9 +20,11 @@ def test_offline_url_guard_rejects_external_host():
         Settings(ollama_base_url="https://api.openai.com/v1")
 
 
-def test_ui_parameters_single_floor_mvp():
+def test_ui_parameters_multifloor_range():
     ui = UIParameters()
     assert ui.floors == 1
     assert ui.llm_model == "llama3.1:8b"
+    assert UIParameters(floors=2).floors == 2
+    assert UIParameters(floors=3).floors == 3
     with pytest.raises(ValueError):
-        UIParameters(floors=2)
+        UIParameters(floors=4)

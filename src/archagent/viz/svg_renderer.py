@@ -44,8 +44,15 @@ def render_blueprint_svg(
     compliance: ComplianceReport | None = None,
     critic: CriticResult | None = None,
     title: str = "ArchAgent Floor Plan Blueprint",
+    floor: int = 0,
 ) -> str:
-    """Render a clean architectural 2D SVG blueprint with schedule, compass, and dimensions."""
+    """Render a clean architectural 2D SVG blueprint for one floor with schedule, compass, and dimensions."""
+    floor_rooms = [r for r in layout.rooms if r.floor == floor] or list(layout.rooms)
+    floor_walls = [w for w in layout.walls if w.floor == floor] or list(layout.walls)
+    floor_doors = [d for d in layout.doors if d.floor == floor]
+    floor_windows = [win for win in layout.windows if win.floor == floor]
+    floor_label = "Single Floor" if layout.floors == 1 else ("Ground Floor (G)" if floor == 0 else f"Floor {floor} ({floor}F)")
+    layout = layout.model_copy(update={"rooms": floor_rooms, "walls": floor_walls, "doors": floor_doors, "windows": floor_windows})
     scale = 18.0  # pixels per foot
     pad_left = 68.0
     pad_right = 56.0
@@ -82,7 +89,7 @@ def render_blueprint_svg(
         f"Plot {layout.plot_width_ft:.1f} x {layout.plot_length_ft:.1f} ft "
         f"({layout.plot_width_ft * layout.plot_length_ft:.0f} sq.ft)  |  "
         f"Facing: {layout.facing}  |  Buildable: {layout.buildable.width:.1f} x {layout.buildable.height:.1f} ft "
-        f"({layout.buildable.area_sqft:.0f} sq.ft)  |  Single Floor"
+        f"({layout.buildable.area_sqft:.0f} sq.ft)  |  {floor_label}"
     )
     dwg.add(dwg.text(subtitle, insert=(30, 64), font_size="12px", fill="#475569"))
 
@@ -179,6 +186,60 @@ def render_blueprint_svg(
         rh = r.height * scale
         fill = ROOM_COLORS.get(r.room_type, "#F8FAFC")
         dwg.add(dwg.rect((rx, ry), (rw, rh), fill=fill, stroke="none"))
+
+        # Architectural staircase landings, treads & direction arrow synced identically with 3D model!
+        if r.room_type == "staircase":
+            along_y = r.height >= r.width
+            span = r.height if along_y else r.width
+            landing_ft = min(2.8, span * 0.24)
+            run_ft = max(2.0, span - 2.0 * landing_ft)
+            steps = max(7, min(12, int(run_ft / 0.85)))
+            st_door = next((d for d in layout.doors if d.room_a == r.id or d.room_b == r.id), None)
+            reverse_dir = False
+            if st_door is not None:
+                d_coord = st_door.y if along_y else st_door.x
+                r_mid = r.cy if along_y else r.cx
+                reverse_dir = d_coord > r_mid
+            if along_y:
+                for si in range(steps + 1):
+                    ty_ft = r.y + landing_ft + (run_ft * si / steps)
+                    dwg.add(dwg.line((px(r.x + 0.15), py(ty_ft)), (px(r.x2 - 0.15), py(ty_ft)), stroke="#64748B", stroke_width=0.9))
+                y_start = r.y2 - landing_ft * 0.6 if reverse_dir else r.y + landing_ft * 0.6
+                y_end = r.y + landing_ft * 0.6 if reverse_dir else r.y2 - landing_ft * 0.6
+                head_dir = 1 if reverse_dir else -1  # SVG y increases downward
+                dwg.add(dwg.line((px(r.cx), py(y_start)), (px(r.cx), py(y_end)), stroke="#0F766E", stroke_width=1.4))
+                dwg.add(
+                    dwg.polyline(
+                        [
+                            (px(r.cx) - 4, py(y_end) - head_dir * 6),
+                            (px(r.cx), py(y_end)),
+                            (px(r.cx) + 4, py(y_end) - head_dir * 6),
+                        ],
+                        fill="none",
+                        stroke="#0F766E",
+                        stroke_width=1.4,
+                    )
+                )
+            else:
+                for si in range(steps + 1):
+                    tx_ft = r.x + landing_ft + (run_ft * si / steps)
+                    dwg.add(dwg.line((px(tx_ft), py(r.y + 0.15)), (px(tx_ft), py(r.y2 - 0.15)), stroke="#64748B", stroke_width=0.9))
+                x_start = r.x2 - landing_ft * 0.6 if reverse_dir else r.x + landing_ft * 0.6
+                x_end = r.x + landing_ft * 0.6 if reverse_dir else r.x2 - landing_ft * 0.6
+                head_dir = -1 if reverse_dir else 1
+                dwg.add(dwg.line((px(x_start), py(r.cy)), (px(x_end), py(r.cy)), stroke="#0F766E", stroke_width=1.4))
+                dwg.add(
+                    dwg.polyline(
+                        [
+                            (px(x_end) - head_dir * 6, py(r.cy) - 4),
+                            (px(x_end), py(r.cy)),
+                            (px(x_end) - head_dir * 6, py(r.cy) + 4),
+                        ],
+                        fill="none",
+                        stroke="#0F766E",
+                        stroke_width=1.4,
+                    )
+                )
 
         # Courtyard hatch lines
         if r.room_type == "courtyard":

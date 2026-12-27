@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from archagent.agents.intent_parser import parse_spatial_intent
+from archagent.agents.intent_parser import detect_floors_from_prompt, parse_spatial_intent
 from archagent.llm import create_chat_llm, invoke_structured_with_retry
 from archagent.rag.rules_engine import compute_buildable_bounds, compute_setbacks
 from archagent.schemas import (
@@ -660,7 +660,7 @@ def _filter_and_lock_rooms(
             plot_width_ft=ui.plot_width_ft,
             plot_length_ft=ui.plot_length_ft,
             facing=ui.facing,
-            floors=1,
+            floors=detect_floors_from_prompt(raw_prompt, fallback=ui.floors),
             finish_tier=ui.finish_tier,
             budget_inr=ui.budget_inr,
             bedrooms_count=effective_bhk,
@@ -837,12 +837,14 @@ def _filter_and_lock_rooms(
     clean_rooms, valid_adjs = _apply_intent_overrides(clean_rooms, valid_adjs, intent)
     connections = build_canonical_connections(clean_rooms)
 
+    detected_floors = detect_floors_from_prompt(raw_prompt, fallback=ui.floors)
+    floor_desc = "single-floor" if detected_floors == 1 else ("G+1 duplex" if detected_floors == 2 else "G+2 triplex")
     return ArchitecturalBrief(
-        summary=f"{bed_count}BHK single-floor {ui.facing}-facing residence on {ui.plot_width_ft:.0f}x{ui.plot_length_ft:.0f} ft plot",
+        summary=f"{bed_count}BHK {floor_desc} {ui.facing}-facing residence on {ui.plot_width_ft:.0f}x{ui.plot_length_ft:.0f} ft plot",
         plot_width_ft=ui.plot_width_ft,
         plot_length_ft=ui.plot_length_ft,
         facing=ui.facing,
-        floors=1,
+        floors=detected_floors,
         finish_tier=ui.finish_tier,
         budget_inr=ui.budget_inr,
         bedrooms_count=bed_count,

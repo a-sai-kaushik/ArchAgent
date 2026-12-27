@@ -39,7 +39,7 @@ ZoneBand = Literal[
     "back_right",
 ]
 AdjacencyRelation = Literal["adjacent", "attached", "near", "separate"]
-ConnectionType = Literal["main_entry", "door", "open_arch", "attached_door"]
+ConnectionType = Literal["main_entry", "door", "open_arch", "attached_door", "staircase"]
 OpeningType = Literal["main_entry", "door", "open_arch"]
 IssueSeverity = Literal["error", "warning", "info"]
 
@@ -50,7 +50,7 @@ class UIParameters(BaseModel):
     plot_width_ft: float = Field(default=30.0, ge=15.0, le=120.0)
     plot_length_ft: float = Field(default=40.0, ge=20.0, le=150.0)
     facing: Direction = "N"
-    floors: int = Field(default=1, ge=1, le=1, description="Single-floor MVP scope (duplex planned next).")
+    floors: int = Field(default=1, ge=1, le=3, description="Number of floors (1 = single, 2 = duplex G+1, 3 = triplex G+2).")
     finish_tier: FinishTier = "standard"
     budget_inr: float | None = Field(default=None, ge=0.0)
     ceiling_height_ft: float = Field(default=10.0, ge=8.0, le=14.0)
@@ -267,6 +267,7 @@ class ComplianceCitation(BaseModel):
     source_file: str
     section: str = ""
     excerpt: str
+    source_kind: str = "indicative"
 
 
 class ComplianceReport(BaseModel):
@@ -395,6 +396,8 @@ class FloorPlanLayout(BaseModel):
     facing: Direction
     floors: int = 1
     ceiling_height_ft: float = 10.0
+    slab_thickness_ft: float = 0.5
+    staircase_footprint: BuildableBounds | None = None
     setbacks: Setbacks
     buildable: BuildableBounds
     footprint: BuildableBounds | None = Field(

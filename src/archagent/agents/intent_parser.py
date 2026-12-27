@@ -150,6 +150,22 @@ def compass_to_plot_local(quadrant: str, facing: Direction) -> tuple[str, ...]:
     return _FACING_AXIS_MAP.get(primary_facing, _FACING_AXIS_MAP["N"]).get(q, ())
 
 
+def detect_floors_from_prompt(prompt: str, fallback: int = 1) -> int:
+    """Detect requested floor count (duplex/G+1/2-floors -> 2, triplex/G+2/3-floors -> 3) from prompt text."""
+    low = prompt.strip().lower()
+    if re.search(
+        r"\b(triplex|g\s*\+\s*2|three[- ]floors?|3[- ]floors?|second floor|3rd floor|3[- ]stor(?:e)?(?:y|ies)|triple[- ]stor(?:e)?(?:y|ies))\b",
+        low,
+    ):
+        return 3
+    if re.search(
+        r"\b(duplex|g\s*\+\s*1|two[- ]floors?|2[- ]floors?|first floor|2nd floor|2[- ]stor(?:e)?(?:y|ies)|double[- ]stor(?:e)?(?:y|ies))\b",
+        low,
+    ):
+        return 2
+    return max(1, min(3, int(fallback)))
+
+
 def detect_clarification_questions(prompt: str) -> list[ClarificationQuestion]:
     """Detect genuinely vague/under-specified prompts and return quick inline questions."""
     low = prompt.strip().lower()

@@ -18,8 +18,18 @@ def render_blueprint_png(
     layout: FloorPlanLayout,
     critic: CriticResult | None = None,
     dpi: int = 220,
+    floor: int = 0,
 ) -> bytes:
-    """Render the FloorPlanLayout to crisp PNG bytes directly from canonical coordinates."""
+    """Render one floor of FloorPlanLayout to crisp PNG bytes directly from canonical coordinates."""
+    if layout.floors > 1:
+        layout = layout.model_copy(
+            update={
+                "rooms": [r for r in layout.rooms if r.floor == floor],
+                "walls": [w for w in layout.walls if w.floor == floor],
+                "doors": [d for d in layout.doors if d.floor == floor],
+                "windows": [win for win in layout.windows if win.floor == floor],
+            }
+        )
     fig_w = max(8.5, layout.plot_width_ft * 0.24)
     fig_h = max(7.0, layout.plot_length_ft * 0.22)
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
@@ -50,16 +60,17 @@ def render_blueprint_png(
             linestyle="--",
         )
         ax.add_patch(lawn_rect)
-        ax.text(
-            layout.buildable.x + layout.buildable.width / 2.0,
-            layout.buildable.y + layout.buildable.height - 1.8,
-            "OPEN LAWN / GARDEN",
-            ha="center",
-            va="center",
-            fontsize=7.2,
-            fontweight="bold",
-            color="#15803D",
-        )
+        if (layout.buildable.y + layout.buildable.height) - (layout.footprint.y + layout.footprint.height) > 2.5:
+            ax.text(
+                layout.buildable.x + layout.buildable.width / 2.0,
+                layout.buildable.y + layout.buildable.height - 1.8,
+                "OPEN LAWN / GARDEN",
+                ha="center",
+                va="center",
+                fontsize=7.2,
+                fontweight="bold",
+                color="#15803D",
+            )
 
     # Road strip below front edge (y < 0)
     road = patches.Rectangle(
@@ -84,6 +95,46 @@ def render_blueprint_png(
 
     # Rooms
     for r in layout.rooms:
+        # Staircase tread hatching & direction arrow synced identically with SVG & 3D model
+        if r.room_type == "staircase":
+            along_y = r.height >= r.width
+            span = r.height if along_y else r.width
+            landing_ft = min(2.8, span * 0.24)
+            run_ft = max(2.0, span - 2.0 * landing_ft)
+            steps = max(7, min(12, int(run_ft / 0.85)))
+            st_door = next((d for d in layout.doors if d.room_a == r.id or d.room_b == r.id), None)
+            reverse_dir = False
+            if st_door is not None:
+                d_coord = st_door.y if along_y else st_door.x
+                r_mid = r.cy if along_y else r.cx
+                reverse_dir = d_coord > r_mid
+            if along_y:
+                for ti in range(steps + 1):
+                    ty = r.y + landing_ft + (run_ft * ti / steps)
+                    ax.plot([r.x + 0.2, r.x2 - 0.2], [ty, ty], color="#64748B", linewidth=0.55, zorder=2.5)
+                y_start = r.y2 - landing_ft * 0.6 if reverse_dir else r.y + landing_ft * 0.6
+                y_end = r.y + landing_ft * 0.6 if reverse_dir else r.y2 - landing_ft * 0.6
+                ax.annotate(
+                    "",
+                    xy=(r.cx, y_end),
+                    xytext=(r.cx, y_start),
+                    arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.1},
+                    zorder=2.8,
+                )
+            else:
+                for ti in range(steps + 1):
+                    tx = r.x + landing_ft + (run_ft * ti / steps)
+                    ax.plot([tx, tx], [r.y + 0.2, r.y2 - 0.2], color="#64748B", linewidth=0.55, zorder=2.5)
+                x_start = r.x2 - landing_ft * 0.6 if reverse_dir else r.x + landing_ft * 0.6
+                x_end = r.x + landing_ft * 0.6 if reverse_dir else r.x2 - landing_ft * 0.6
+                ax.annotate(
+                    "",
+                    xy=(x_end, r.cy),
+                    xytext=(x_start, r.cy),
+                    arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.1},
+                    zorder=2.8,
+                )
+
         rect = patches.Rectangle(
             (r.x, r.y),
             r.width,

@@ -1,0 +1,9 @@
+{
+  "_comment": "Optional user-editable local INR/sq.ft residential construction rate overrides. Edit values below to match your city/contractor quotes (e.g., Bengaluru, Mysuru, Hyderabad, Pune).",
+  "city_label": "Karnataka Indicative Baseline (edit as needed)",
+  "rates_inr_per_sqft": {
+    "basic": [1450.0, 1750.0],
+    "standard": [1850.0, 2350.0],
+    "luxury": [2600.0, 3600.0]
+  }
+}

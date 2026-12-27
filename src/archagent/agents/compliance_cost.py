@@ -78,6 +78,7 @@ def run_compliance_cost(
                         source_file=str(d.metadata.get("source_file", category)),
                         section=section,
                         excerpt=d.page_content[:260].strip().replace("\n", " "),
+                        source_kind=str(d.metadata.get("source_kind", "indicative")),
                     )
                 )
         except Exception as exc:

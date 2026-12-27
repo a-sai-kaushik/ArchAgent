@@ -396,9 +396,19 @@ def _place_connections_and_prune(
         if not can_add_door(ra, rb, is_arch, is_attached):
             return False
 
-        mid = seg.interpolate(0.5, normalized=True)
         coords = list(seg.coords)
         is_horiz = abs(coords[0][1] - coords[1][1]) < 1e-3
+        # Position staircase entry at the LOWER landing on ground floor and UPPER landing on upper floors
+        # so the rising stair flight NEVER blocks the stairwell doorway!
+        is_stair_link = ra.room_type == "staircase" or rb.room_type == "staircase"
+        if is_stair_link and length >= 6.0:
+            stair_r = ra if ra.room_type == "staircase" else rb
+            offset_ft = 2.0
+            frac = (offset_ft / length) if stair_r.floor == 0 else ((length - offset_ft) / length)
+            frac = min(0.85, max(0.15, frac))
+            mid = seg.interpolate(frac, normalized=True)
+        else:
+            mid = seg.interpolate(0.5, normalized=True)
         if is_arch:
             span_factor = 0.72 if open_flow else 0.55
             width = min(max(3.5, length * span_factor), max(3.0, length - (0.75 if open_flow else 1.25)))
@@ -1073,7 +1083,8 @@ def solve_floor_plan(
         elif m_hint == "right" and any(r.room_type == "master_bedroom" for r in left_wing):
             left_wing, right_wing = right_wing, left_wing
 
-        min_front_d = 11.0 if use_combined_day else 10.0
+        min_front_d = 11.0 if use_combined_day else (max(10.0, _snap(core_w / 2.75)) if len(front_rooms) == 1 and core_w > 28.0 else 10.0)
+        min_front_d = min(min_front_d, 13.5)
         min_mid_d = 7.5 if mid_rooms else 0.0
         est_wing_w = max(10.0, (core_w - 4.0) / 2.0)
         min_rear_d = max(

@@ -16,10 +16,13 @@ build/
 # Local environment secrets/overrides
 .env
 
-# Persisted local vector database, local docs & generated outputs
+# Persisted local vector database, local docs, large user PDFs & generated outputs
 data/chroma_db/
 outputs/
 docs/
+knowledge_base/*.pdf
+knowledge_base/**/*.pdf
+knowledge_base/official_pdfs/
 
 # Ollama model store safety net (relocated to E:\OllamaModels)
 blobs/

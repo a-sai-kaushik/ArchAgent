@@ -35,7 +35,10 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
         "plotWidth": layout.plot_width_ft,
         "plotLength": layout.plot_length_ft,
         "facing": layout.facing,
+        "floors": layout.floors,
         "ceilingHeight": layout.ceiling_height_ft,
+        "slabThickness": layout.slab_thickness_ft,
+        "staircaseFootprint": layout.staircase_footprint.model_dump() if layout.staircase_footprint else None,
         "compassDeg": layout.compass_north_angle_deg,
         "buildable": layout.active_envelope.model_dump(),
         "rooms": [
@@ -43,6 +46,7 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
                 "id": r.id,
                 "name": r.name,
                 "room_type": r.room_type,
+                "floor": r.floor,
                 "x": r.x,
                 "y": r.y,
                 "width": r.width,
@@ -515,15 +519,213 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
     return sprite;
   }};
 
+  const totalStories = Math.max(1, DATA.floors || 1);
+  const storyStride = DATA.ceilingHeight + (DATA.slabThickness || 0.5);
+  const floorGroups = {{}};
+  const floorLabelGroups = {{}};
+  const floorGlassGroups = {{}};
+  const floorClipPlanes = {{}};
+  const floorWallMats = {{}};
+  const floorIntMats = {{}};
+  const floorCapMats = {{}};
+  const floorGlassMats = {{}};
+  const floorDoorMats = {{}};
+  const H_WALL = DATA.ceilingHeight;
+  const DOOR_H = Math.min(7.0, H_WALL - 1.0);
+  const floorY = 0.29;
+  const tol = 0.12;
+  const allWallMaterials = [];
+
+  for (let f = 0; f < totalStories; f++) {{
+    floorGroups[f] = new THREE.Group();
+    floorLabelGroups[f] = new THREE.Group();
+    floorGlassGroups[f] = new THREE.Group();
+    floorGroups[f].add(floorGlassGroups[f]);
+    scene.add(floorGroups[f]);
+    scene.add(floorLabelGroups[f]);
+    // Independent per-floor clip plane so the Wall Ht slider stays 2.0-10.0 ft and cuts EVERY floor simultaneously!
+    const cp = new THREE.Plane(new THREE.Vector3(0, -1, 0), floorY + f * storyStride + H_WALL + 0.15);
+    floorClipPlanes[f] = cp;
+    floorWallMats[f] = new THREE.MeshStandardMaterial({{ color: 0xe7e5e4, roughness: 0.72, clippingPlanes: [cp] }});
+    floorIntMats[f] = new THREE.MeshStandardMaterial({{ color: 0xcbd5e1, roughness: 0.78, clippingPlanes: [cp] }});
+    floorCapMats[f] = new THREE.MeshStandardMaterial({{ color: 0x334155, roughness: 0.55, clippingPlanes: [cp] }});
+    floorDoorMats[f] = new THREE.MeshStandardMaterial({{ color: 0x92400e, roughness: 0.55, clippingPlanes: [cp] }});
+    floorGlassMats[f] = new THREE.MeshStandardMaterial({{
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.38,
+      roughness: 0.1,
+      metalness: 0.2,
+      clippingPlanes: [cp],
+    }});
+    allWallMaterials.push(floorWallMats[f], floorIntMats[f], floorCapMats[f], floorDoorMats[f]);
+  }}
+  const slabMat = new THREE.MeshStandardMaterial({{ color: 0x9ca3af, roughness: 0.85 }});
+  const stairMat = new THREE.MeshStandardMaterial({{ color: 0xc48b52, roughness: 0.62 }});
+  const treadTopMat = new THREE.MeshStandardMaterial({{ color: 0xd8a872, roughness: 0.58 }});
+  const riserMat = new THREE.MeshStandardMaterial({{ color: 0xf1f5f9, roughness: 0.8 }});
+  const landingMat = new THREE.MeshStandardMaterial({{ color: 0xe2e8f0, roughness: 0.72 }});
+  const railMat = new THREE.MeshStandardMaterial({{ color: 0x1e293b, metalness: 0.45, roughness: 0.4 }});
+  const treadEdgeMat = new THREE.LineBasicMaterial({{ color: 0x5c3d22 }});
+
+  let activeFloor = -1;
+  let labelsEnabled = true;
+  let glassEnabled = true;
+
   DATA.rooms.forEach((r) => {{
+    const fIdx = r.floor || 0;
+    const fBaseY = fIdx * storyStride;
+    const fGroup = floorGroups[fIdx] || floorGroups[0];
+    const fLabelGroup = floorLabelGroups[fIdx] || floorLabelGroups[0];
     const [rx, rz] = to3(r.x + r.width / 2, r.y + r.height / 2);
-    const tile = new THREE.Mesh(
-      new THREE.BoxGeometry(r.width - 0.04, 0.14, r.height - 0.04),
-      new THREE.MeshStandardMaterial({{ color: new THREE.Color(r.color), roughness: 0.72 }})
-    );
-    tile.position.set(rx, 0.22, rz);
-    tile.receiveShadow = true;
-    scene.add(tile);
+    if (r.room_type === "staircase") {{
+      const rx2 = r.x + r.width;
+      const ry2 = r.y + r.height;
+      if (fIdx < totalStories - 1) {{
+        // Architect-grade open staircase with FLAT ENTRY LANDING (unblocked doorway!),
+        // warm oak treads + crisp white risers + edge trim climbing away from the entry door!
+        const alongY = r.height >= r.width;
+        const span = alongY ? r.height : r.width;
+        const stairWidth = Math.max(2.2, (alongY ? r.width : r.height) - 0.6);
+        const landingFt = Math.min(2.8, span * 0.24);
+        const runTotal = Math.max(2.5, span - 2.0 * landingFt);
+        const steps = 11;
+        const rise = storyStride / (steps + 1);
+        const stepRun = runTotal / steps;
+
+        // Detect which end of the stairwell has the floor's door/open_arch so the LOW landing always sits at the door!
+        let reverseDir = false;
+        const stDoor = DATA.doors.find((d) => (d.floor || 0) === fIdx && (d.room_a === r.id || d.room_b === r.id));
+        if (stDoor) {{
+          const dCoord = alongY ? stDoor.y : stDoor.x;
+          const rMid = alongY ? (r.y + r.height / 2) : (r.x + r.width / 2);
+          reverseDir = dCoord > rMid;
+        }}
+
+        // 1. Flat open entry landing (height = 0, NEVER blocks doorway!) + top arrival landing slab
+        const startPos = reverseDir ? (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2) : (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2);
+        const endPos = reverseDir ? (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2) : (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2);
+        if (alongY) {{
+          const [lx, lz] = to3(r.x + r.width / 2, startPos);
+          const botLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.22, landingFt), landingMat);
+          botLand.position.set(lx, fBaseY + 0.24, lz);
+          botLand.receiveShadow = true;
+          fGroup.add(botLand);
+
+          const [tx, tz] = to3(r.x + r.width / 2, endPos);
+          const topLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.3, landingFt), landingMat);
+          topLand.position.set(tx, fBaseY + storyStride - 0.15, tz);
+          topLand.castShadow = true;
+          topLand.receiveShadow = true;
+          fGroup.add(topLand);
+        }} else {{
+          const [lx, lz] = to3(startPos, r.y + r.height / 2);
+          const botLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.22, r.height - 0.1), landingMat);
+          botLand.position.set(lx, fBaseY + 0.24, lz);
+          botLand.receiveShadow = true;
+          fGroup.add(botLand);
+
+          const [tx, tz] = to3(endPos, r.y + r.height / 2);
+          const topLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.3, r.height - 0.1), landingMat);
+          topLand.position.set(tx, fBaseY + storyStride - 0.15, tz);
+          topLand.castShadow = true;
+          topLand.receiveShadow = true;
+          fGroup.add(topLand);
+        }}
+
+        // 2. Crisp warm-oak treads + bright white vertical risers + edge outlines (unmistakable from any angle!)
+        const dirSign = reverseDir ? -1 : 1;
+        for (let s = 0; s < steps; s++) {{
+          const yStep = fBaseY + 0.22 + (s + 1) * rise;
+          const distFromStart = landingFt + (s + 0.5) * stepRun;
+          const coord2d = reverseDir
+            ? ((alongY ? ry2 : rx2) - distFromStart)
+            : ((alongY ? r.y : r.x) + distFromStart);
+          const riserCoord2d = coord2d - dirSign * (stepRun * 0.45);
+          if (alongY) {{
+            const [sx, sz] = to3(r.x + r.width / 2, coord2d);
+            const tGeo = new THREE.BoxGeometry(stairWidth, 0.24, stepRun * 1.02);
+            const tread = new THREE.Mesh(tGeo, s % 2 === 0 ? stairMat : treadTopMat);
+            tread.position.set(sx, yStep, sz);
+            tread.castShadow = true;
+            tread.receiveShadow = true;
+            fGroup.add(tread);
+            const tEdge = new THREE.LineSegments(new THREE.EdgesGeometry(tGeo), treadEdgeMat);
+            tEdge.position.copy(tread.position);
+            fGroup.add(tEdge);
+
+            const [, rzRiser] = to3(r.x + r.width / 2, riserCoord2d);
+            const riser = new THREE.Mesh(new THREE.BoxGeometry(stairWidth - 0.04, rise, 0.12), riserMat);
+            riser.position.set(sx, yStep - rise / 2, rzRiser);
+            riser.receiveShadow = true;
+            fGroup.add(riser);
+          }} else {{
+            const [sx, sz] = to3(coord2d, r.y + r.height / 2);
+            const tGeo = new THREE.BoxGeometry(stepRun * 1.02, 0.24, stairWidth);
+            const tread = new THREE.Mesh(tGeo, s % 2 === 0 ? stairMat : treadTopMat);
+            tread.position.set(sx, yStep, sz);
+            tread.castShadow = true;
+            tread.receiveShadow = true;
+            fGroup.add(tread);
+            const tEdge = new THREE.LineSegments(new THREE.EdgesGeometry(tGeo), treadEdgeMat);
+            tEdge.position.copy(tread.position);
+            fGroup.add(tEdge);
+
+            const [rxRiser] = to3(riserCoord2d, r.y + r.height / 2);
+            const riser = new THREE.Mesh(new THREE.BoxGeometry(0.12, rise, stairWidth - 0.04), riserMat);
+            riser.position.set(rxRiser, yStep - rise / 2, sz);
+            riser.receiveShadow = true;
+            fGroup.add(riser);
+          }}
+        }}
+
+        // 3. Diagonal central stringer spine + soft interior stairwell light so treads pop in shadow!
+        const strLen = Math.hypot(runTotal, storyStride - rise);
+        const slope = Math.atan2(storyStride - rise, runTotal) * dirSign;
+        const stringer = new THREE.Mesh(new THREE.BoxGeometry(alongY ? 0.3 : strLen, 0.45, alongY ? strLen : 0.3), railMat);
+        stringer.position.set(rx, fBaseY + storyStride / 2 - 0.25, rz);
+        if (alongY) stringer.rotation.x = slope;
+        else stringer.rotation.z = -slope;
+        stringer.castShadow = true;
+        fGroup.add(stringer);
+
+        const stairLight = new THREE.PointLight(0xfff4df, 0.55, 22);
+        stairLight.position.set(rx, fBaseY + storyStride * 0.72, rz);
+        fGroup.add(stairLight);
+      }} else {{
+        // Top floor: NO stairs climbing into the sky — sleek glass/steel safety guard around open stairwell void!
+        const barH = 2.8;
+        const barT = 0.14;
+        const guardMat = new THREE.MeshStandardMaterial({{ color: 0x94a3b8, transparent: true, opacity: 0.28 }});
+        const rim = new THREE.LineSegments(
+          new THREE.EdgesGeometry(new THREE.BoxGeometry(r.width - 0.15, 0.12, r.height - 0.15)),
+          new THREE.LineBasicMaterial({{ color: 0x334155 }})
+        );
+        rim.position.set(rx, fBaseY + 0.22, rz);
+        fGroup.add(rim);
+        [
+          [rx, rz - r.height / 2 + barT, r.width - 0.2, barT],
+          [rx, rz + r.height / 2 - barT, r.width - 0.2, barT],
+          [rx - r.width / 2 + barT, rz, barT, r.height - 0.2],
+          [rx + r.width / 2 - barT, rz, barT, r.height - 0.2],
+        ].forEach(([gmX, gmZ, gsx, gsz]) => {{
+          const g = new THREE.Mesh(new THREE.BoxGeometry(gsx, barH, gsz), guardMat);
+          g.position.set(gmX, fBaseY + 0.22 + barH / 2, gmZ);
+          fGroup.add(g);
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(gsx, 0.14, gsz), railMat);
+          cap.position.set(gmX, fBaseY + 0.22 + barH, gmZ);
+          fGroup.add(cap);
+        }});
+      }}
+    }} else {{
+      const tile = new THREE.Mesh(
+        new THREE.BoxGeometry(r.width - 0.04, 0.14, r.height - 0.04),
+        new THREE.MeshStandardMaterial({{ color: new THREE.Color(r.color), roughness: 0.72 }})
+      );
+      tile.position.set(rx, fBaseY + 0.22, rz);
+      tile.receiveShadow = true;
+      fGroup.add(tile);
+    }}
 
     if (r.room_type === "courtyard") {{
       // Subtle courtyard planter glow
@@ -531,65 +733,80 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
         new THREE.CylinderGeometry(0.18, 0.24, 2.8, 8),
         new THREE.MeshStandardMaterial({{ color: 0x7c5a3b, roughness: 0.9 }})
       );
-      treeTrunk.position.set(rx, 1.6, rz);
+      treeTrunk.position.set(rx, fBaseY + 1.6, rz);
       treeTrunk.castShadow = true;
-      scene.add(treeTrunk);
+      fGroup.add(treeTrunk);
       const canopy = new THREE.Mesh(
         new THREE.SphereGeometry(Math.min(1.6, Math.min(r.width, r.height) * 0.28), 14, 10),
         new THREE.MeshStandardMaterial({{ color: 0x4ade80, roughness: 0.8 }})
       );
-      canopy.position.set(rx, 3.2, rz);
+      canopy.position.set(rx, fBaseY + 3.2, rz);
       canopy.castShadow = true;
-      scene.add(canopy);
+      fGroup.add(canopy);
     }}
 
     const sp = makeLabelSprite(r.name, `${{r.width.toFixed(1)}}'×${{r.height.toFixed(1)}}' • ${{Math.round(r.area)}} sf`);
-    sp.position.set(rx, DATA.ceilingHeight + 1.15, rz);
-    labelGroup.add(sp);
+    sp.position.set(rx, fBaseY + DATA.ceilingHeight + 1.05, rz);
+    fLabelGroup.add(sp);
   }});
-  scene.add(labelGroup);
 
-  // Wall & opening builder with actual door cutouts and glass windows
+  // Upper floor slabs with rectangular stairwell cutout
+  if (totalStories > 1) {{
+    const env = DATA.buildable;
+    const st = DATA.staircaseFootprint;
+    for (let f = 1; f < totalStories; f++) {{
+      const sy = f * storyStride - 0.12;
+      const fg = floorGroups[f];
+      const addSlabRect = (x0, y0, w, h) => {{
+        if (w <= 0.1 || h <= 0.1) return;
+        const [sx, sz] = to3(x0 + w / 2, y0 + h / 2);
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(w, DATA.slabThickness || 0.5, h), slabMat);
+        slab.position.set(sx, sy, sz);
+        slab.castShadow = true;
+        slab.receiveShadow = true;
+        fg.add(slab);
+      }};
+      if (st) {{
+        addSlabRect(env.x, env.y, st.x - env.x, env.height);
+        addSlabRect(st.x + st.width, env.y, (env.x + env.width) - (st.x + st.width), env.height);
+        addSlabRect(st.x, env.y, st.width, st.y - env.y);
+        addSlabRect(st.x, st.y + st.height, st.width, (env.y + env.height) - (st.y + st.height));
+      }} else {{
+        addSlabRect(env.x, env.y, env.width, env.height);
+      }}
+    }}
+  }}
+
+  // Wall & opening builder using per-floor clip-enabled materials
   const wallGroup = new THREE.Group();
   const glassGroup = new THREE.Group();
-  const extMat = new THREE.MeshStandardMaterial({{ color: 0xe7e5e4, roughness: 0.72 }});
-  const intMat = new THREE.MeshStandardMaterial({{ color: 0xcbd5e1, roughness: 0.78 }});
-  const capMat = new THREE.MeshStandardMaterial({{ color: 0x334155, roughness: 0.55 }});
-  const glassMat = new THREE.MeshStandardMaterial({{
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.38,
-    roughness: 0.1,
-    metalness: 0.2,
-  }});
-  const doorFrameMat = new THREE.MeshStandardMaterial({{ color: 0x92400e, roughness: 0.55 }});
-  const allWallMaterials = [extMat, intMat, capMat, doorFrameMat];
-
-  const H_WALL = DATA.ceilingHeight;
-  const DOOR_H = Math.min(7.0, H_WALL - 1.0);
-  const floorY = 0.29;
-  const tol = 0.12;
+  const glassMat = floorGlassMats[0];
 
   const addBox = (parent, xMid, yBot, zMid, sx, sy, sz, mat) => {{
     if (sx <= 0.03 || sy <= 0.03 || sz <= 0.03) return;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
     mesh.position.set(xMid, yBot + sy / 2, zMid);
-    mesh.castShadow = mat !== glassMat;
+    mesh.castShadow = mat !== glassMat && !Object.values(floorGlassMats).includes(mat);
     mesh.receiveShadow = true;
     parent.add(mesh);
   }};
 
-  // Build each wall segment sliced cleanly by doors & windows on that line
+  // Build each wall segment sliced cleanly by doors & windows on its own floor!
   DATA.walls.forEach((w) => {{
+    const wf = w.floor || 0;
+    const wfBaseY = floorY + wf * storyStride;
+    const targetWallGroup = floorGroups[wf] || wallGroup;
     const isHoriz = Math.abs(w.y1 - w.y2) < 1e-3;
-    const mat = w.is_exterior ? extMat : intMat;
+    const mat = w.is_exterior ? (floorWallMats[wf] || floorWallMats[0]) : (floorIntMats[wf] || floorIntMats[0]);
+    const doorFrameMat = floorDoorMats[wf] || floorDoorMats[0];
+    const wfGlassMat = floorGlassMats[wf] || floorGlassMats[0];
     const thick = w.thickness_ft;
     const sMin = isHoriz ? Math.min(w.x1, w.x2) : Math.min(w.y1, w.y2);
     const sMax = isHoriz ? Math.max(w.x1, w.x2) : Math.max(w.y1, w.y2);
     const fixed = isHoriz ? w.y1 : w.x1;
 
     const openings = [];
-    DATA.doors.forEach((d) => {{
+    DATA.doors.filter((d) => (d.floor || 0) === wf).forEach((d) => {{
       const topH = d.opening_type === "open_arch" ? Math.max(DOOR_H, H_WALL - 1.2) : DOOR_H;
       if (isHoriz && d.orientation === "horizontal" && Math.abs(d.y - fixed) <= tol && d.x >= sMin - 0.1 && d.x <= sMax + 0.1) {{
         openings.push({{ kind: "door", a: Math.max(sMin, d.x - d.width_ft / 2), b: Math.min(sMax, d.x + d.width_ft / 2), y0: 0, y1: topH, main: d.is_main_entrance }});
@@ -597,7 +814,7 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
         openings.push({{ kind: "door", a: Math.max(sMin, d.y - d.width_ft / 2), b: Math.min(sMax, d.y + d.width_ft / 2), y0: 0, y1: topH, main: d.is_main_entrance }});
       }}
     }});
-    DATA.windows.forEach((win) => {{
+    DATA.windows.filter((win) => (win.floor || 0) === wf).forEach((win) => {{
       if (isHoriz && win.orientation === "horizontal" && Math.abs(win.y - fixed) <= tol && win.x >= sMin - 0.1 && win.x <= sMax + 0.1) {{
         openings.push({{ kind: "window", a: Math.max(sMin, win.x - win.width_ft / 2), b: Math.min(sMax, win.x + win.width_ft / 2), y0: win.sill_height_ft, y1: Math.min(H_WALL - 0.6, win.sill_height_ft + win.height_ft) }});
       }} else if (!isHoriz && win.orientation === "vertical" && Math.abs(win.x - fixed) <= tol && win.y >= sMin - 0.1 && win.y <= sMax + 0.1) {{
@@ -613,57 +830,100 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
       const mid = (a + b2) / 2;
       if (isHoriz) {{
         const [tx, tz] = to3(mid, fixed);
-        addBox(targetGroup, tx, floorY + y0, tz, len, y1 - y0, thick, m);
+        addBox(targetGroup, tx, wfBaseY + y0, tz, len, y1 - y0, thick, m);
       }} else {{
         const [tx, tz] = to3(fixed, mid);
-        addBox(targetGroup, tx, floorY + y0, tz, thick, y1 - y0, len, m);
+        addBox(targetGroup, tx, wfBaseY + y0, tz, thick, y1 - y0, len, m);
       }}
     }};
 
     let cursor = sMin;
     openings.forEach((op) => {{
       if (op.a > cursor + 0.03) {{
-        placeSpan(cursor, op.a, 0, H_WALL, mat, wallGroup);
+        placeSpan(cursor, op.a, 0, H_WALL, mat, targetWallGroup);
       }}
       // Sill under window
       if (op.y0 > 0.05) {{
-        placeSpan(op.a, op.b, 0, op.y0, mat, wallGroup);
+        placeSpan(op.a, op.b, 0, op.y0, mat, targetWallGroup);
       }}
       // Lintel above opening
       if (H_WALL > op.y1 + 0.05) {{
-        placeSpan(op.a, op.b, op.y1, H_WALL, mat, wallGroup);
+        placeSpan(op.a, op.b, op.y1, H_WALL, mat, targetWallGroup);
       }}
       // Glass pane or subtle main door frame
       if (op.kind === "window") {{
         const mid = (op.a + op.b) / 2;
+        const targetGlassGroup = floorGlassGroups[wf] || glassGroup;
         if (isHoriz) {{
           const [tx, tz] = to3(mid, fixed);
-          addBox(glassGroup, tx, floorY + op.y0, tz, op.b - op.a, op.y1 - op.y0, 0.14, glassMat);
+          addBox(targetGlassGroup, tx, wfBaseY + op.y0, tz, op.b - op.a, op.y1 - op.y0, 0.14, wfGlassMat);
         }} else {{
           const [tx, tz] = to3(fixed, mid);
-          addBox(glassGroup, tx, floorY + op.y0, tz, 0.14, op.y1 - op.y0, op.b - op.a, glassMat);
+          addBox(targetGlassGroup, tx, wfBaseY + op.y0, tz, 0.14, op.y1 - op.y0, op.b - op.a, wfGlassMat);
         }}
       }} else if (op.main) {{
-        placeSpan(op.a, op.a + 0.25, 0, op.y1, doorFrameMat, wallGroup);
-        placeSpan(op.b - 0.25, op.b, 0, op.y1, doorFrameMat, wallGroup);
-        placeSpan(op.a, op.b, op.y1 - 0.25, op.y1, doorFrameMat, wallGroup);
+        placeSpan(op.a, op.a + 0.25, 0, op.y1, doorFrameMat, targetWallGroup);
+        placeSpan(op.b - 0.25, op.b, 0, op.y1, doorFrameMat, targetWallGroup);
+        placeSpan(op.a, op.b, op.y1 - 0.25, op.y1, doorFrameMat, targetWallGroup);
       }}
       cursor = Math.max(cursor, op.b);
     }});
 
     if (sMax > cursor + 0.03) {{
-      placeSpan(cursor, sMax, 0, H_WALL, mat, wallGroup);
+      placeSpan(cursor, sMax, 0, H_WALL, mat, targetWallGroup);
     }}
   }});
 
   scene.add(wallGroup);
   scene.add(glassGroup);
 
-  // Use a local horizontal clipping plane for silky-smooth wall cutaway slider
+  // Enable local clipping planes — slider ALWAYS represents SINGLE-FLOOR wall height (2.0..H_WALL)!
+  // Dragging it adjusts BOTH Ground & First Floor wall heights simultaneously inside each story.
   renderer.localClippingEnabled = true;
-  const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), floorY + H_WALL + 0.1);
-  allWallMaterials.forEach((m) => {{ m.clippingPlanes = [clipPlane]; }});
-  glassMat.clippingPlanes = [clipPlane];
+
+  const slider = document.getElementById("wall-slider");
+  const htVal = document.getElementById("ht-val");
+  const applyPerFloorWallHeight = (val) => {{
+    htVal.textContent = val.toFixed(1);
+    for (let f = 0; f < totalStories; f++) {{
+      floorClipPlanes[f].constant = floorY + f * storyStride + val + 0.08;
+      floorLabelGroups[f].children.forEach((sp) => {{
+        sp.position.y = f * storyStride + Math.max(val, 2.5) + 1.05;
+      }});
+    }}
+  }};
+
+  slider.min = "1.5";
+  slider.max = String(H_WALL.toFixed(1));
+  slider.value = String(H_WALL.toFixed(1));
+  applyPerFloorWallHeight(H_WALL);
+
+  // Dynamic HUD floor selector for multi-floor duplex / triplex models
+  if (totalStories > 1) {{
+    const fp = document.createElement("div");
+    fp.className = "panel";
+    const mkBtn = (lbl, val, act) => {{
+      const bt = document.createElement("button");
+      bt.textContent = lbl;
+      if (act) bt.classList.add("active");
+      bt.onclick = () => {{
+        activeFloor = val;
+        fp.querySelectorAll("button").forEach((x) => x.classList.remove("active"));
+        bt.classList.add("active");
+        for (let f = 0; f < totalStories; f++) {{
+          const show = val === -1 || f <= val;
+          floorGroups[f].visible = show;
+          floorGlassGroups[f].visible = show && glassEnabled;
+          floorLabelGroups[f].visible = labelsEnabled && (val === -1 || f === val);
+        }}
+        applyPerFloorWallHeight(parseFloat(slider.value));
+      }};
+      fp.appendChild(bt);
+    }};
+    mkBtn("All", -1, true);
+    for (let f = 0; f < totalStories; f++) mkBtn(f === 0 ? "G" : `${{f}}F`, f, false);
+    document.getElementById("hud").appendChild(fp);
+  }}
 
   // Camera presets
   const maxDim = Math.max(DATA.plotWidth, DATA.plotLength);
@@ -692,13 +952,8 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
   document.getElementById("btn-front").onclick = () => setCameraPreset("front");
   document.getElementById("btn-iso").onclick = () => setCameraPreset("iso");
 
-  const slider = document.getElementById("wall-slider");
-  const htVal = document.getElementById("ht-val");
   slider.oninput = () => {{
-    const val = parseFloat(slider.value);
-    htVal.textContent = val.toFixed(1);
-    clipPlane.constant = floorY + val + 0.05;
-    labelGroup.children.forEach((sp) => {{ sp.position.y = Math.max(val, 2.5) + 1.15; }});
+    applyPerFloorWallHeight(parseFloat(slider.value));
   }};
 
   const toggleBtn = (id, fn) => {{
@@ -726,8 +981,18 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
     fenceBtn.classList.toggle("active", emerging);
   }};
 
-  toggleBtn("btn-labels", (on) => {{ labelGroup.visible = on; }});
-  toggleBtn("btn-glass", (on) => {{ glassGroup.visible = on; }});
+  toggleBtn("btn-labels", (on) => {{
+    labelsEnabled = on;
+    for (let f = 0; f < totalStories; f++) {{
+      floorLabelGroups[f].visible = on && (activeFloor === -1 || f === activeFloor);
+    }}
+  }});
+  toggleBtn("btn-glass", (on) => {{
+    glassEnabled = on;
+    for (let f = 0; f < totalStories; f++) {{
+      floorGlassGroups[f].visible = on && (activeFloor === -1 || f <= activeFloor);
+    }}
+  }});
   toggleBtn("btn-wire", (on) => {{ allWallMaterials.forEach((m) => {{ m.wireframe = on; }}); }});
   toggleBtn("btn-spin", (on) => {{ controls.autoRotate = on; controls.autoRotateSpeed = 1.2; }});
 

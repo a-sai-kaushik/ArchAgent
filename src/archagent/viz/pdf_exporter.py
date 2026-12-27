@@ -19,14 +19,48 @@ def render_blueprint_pdf(
     layout: FloorPlanLayout,
     png_bytes: bytes,
     *,
+    floor_pngs: list[tuple[int, bytes]] | None = None,
     compliance: ComplianceReport | None = None,
     critic: CriticResult | None = None,
     prompt_summary: str = "",
 ) -> bytes:
-    """Build a crisp A3 landscape architectural presentation sheet as PDF bytes."""
+    """Build a crisp A3 landscape architectural presentation sheet (1 page per floor)."""
     buf = io.BytesIO()
     page_w, page_h = landscape(A3)  # 420 x 297 mm
     c = canvas.Canvas(buf, pagesize=(page_w, page_h))
+
+    pages = floor_pngs if floor_pngs else [(0, png_bytes)]
+    for page_floor, page_png in pages:
+        _draw_pdf_floor_page(
+            c,
+            page_w,
+            page_h,
+            layout,
+            page_png,
+            floor_idx=page_floor,
+            compliance=compliance,
+            critic=critic,
+            prompt_summary=prompt_summary,
+        )
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def _draw_pdf_floor_page(
+    c: canvas.Canvas,
+    page_w: float,
+    page_h: float,
+    layout: FloorPlanLayout,
+    png_bytes: bytes,
+    *,
+    floor_idx: int = 0,
+    compliance: ComplianceReport | None = None,
+    critic: CriticResult | None = None,
+    prompt_summary: str = "",
+) -> None:
+    floor_label = "Single Floor" if layout.floors == 1 else ("Ground Floor (G)" if floor_idx == 0 else f"Floor {floor_idx} ({floor_idx}F)")
+    page_rooms = [r for r in layout.rooms if r.floor == floor_idx] or list(layout.rooms)
 
     margin = 10 * mm
     panel_w = 112 * mm
@@ -47,7 +81,7 @@ def render_blueprint_pdf(
     c.rect(margin, page_h - margin - header_h, split_x - margin, header_h, stroke=1, fill=1)
     c.setFillColor(colors.HexColor("#0f172a"))
     c.setFont("Helvetica-Bold", 14)
-    c.drawString(margin + 5 * mm, page_h - margin - 6.8 * mm, "ArchAgent — Architectural Floor Plan Sheet")
+    c.drawString(margin + 5 * mm, page_h - margin - 6.8 * mm, f"ArchAgent — Architectural Floor Plan Sheet ({floor_label})")
     c.setFont("Helvetica", 8.5)
     c.setFillColor(colors.HexColor("#475569"))
     c.drawString(
@@ -100,7 +134,7 @@ def render_blueprint_pdf(
 
     rows = [["Room", "Dims (ft)", "Area"]]
     total_area = 0.0
-    for r in layout.rooms:
+    for r in page_rooms:
         tag = f"{r.name}*" if r.is_circulation else r.name
         rows.append([tag[:24], f"{r.width:.1f} x {r.height:.1f}", f"{r.area_sqft:.0f} sf"])
         total_area += r.area_sqft
@@ -196,7 +230,3 @@ def render_blueprint_pdf(
     c.setFont("Helvetica-Oblique", 6.5)
     c.setFillColor(colors.HexColor("#64748b"))
     c.drawString(rx + 3 * mm, tb_y + 3 * mm, "Indicative concept plan — verify with licensed architect & municipal authority.")
-
-    c.showPage()
-    c.save()
-    return buf.getvalue()

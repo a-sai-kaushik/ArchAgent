@@ -82,8 +82,8 @@ def validate_layout(
                 )
             )
 
-    # 3. Strict Room Lock check — no unrequested rooms allowed! (HARD ERROR)
-    if brief is not None and brief.strict_room_lock:
+    # 3. Strict Room Lock check — no unrequested rooms allowed! (Single-floor exact mode)
+    if brief is not None and brief.strict_room_lock and layout.floors == 1:
         allowed_ids = {r.id for r in brief.rooms}
         for r in rooms:
             if r.is_circulation or r.is_auto_inserted:
@@ -267,9 +267,74 @@ def validate_layout(
                     )
                 )
 
-    # 7. Actual-door BFS reachability & pass-through privacy check (HARD ERROR)
-    entry_id = find_entry_room_id(rooms)
-    reachable, unreachable, privacy_violations = door_graph_bfs_reachability(rooms, layout.doors, entry_id)
+    # 7. Actual-door BFS reachability & pass-through privacy check (supports multi-floor staircases!)
+    ground_rooms = [r for r in rooms if r.floor == 0]
+    entry_id = find_entry_room_id(ground_rooms or rooms)
+    if layout.floors > 1:
+        # Cross-floor reachability combining placed doors + vertical staircase ConnectionEdges
+        from collections import deque
+
+        adj_mf: dict[str, list[str]] = {r.id: [] for r in rooms}
+        for d in layout.doors:
+            if d.room_a in by_id and d.room_b and d.room_b in by_id:
+                adj_mf[d.room_a].append(d.room_b)
+                adj_mf[d.room_b].append(d.room_a)
+        for edge in layout.connections:
+            if edge.connection_type == "staircase" and edge.from_room in by_id and edge.to_room in by_id:
+                adj_mf[edge.from_room].append(edge.to_room)
+                adj_mf[edge.to_room].append(edge.from_room)
+        visited: set[str] = {entry_id} if entry_id else set()
+        q: deque[str] = deque(visited)
+        while q:
+            cur = q.popleft()
+            for nb in adj_mf.get(cur, []):
+                if nb not in visited:
+                    visited.add(nb)
+                    q.append(nb)
+        reachable = [r.id for r in rooms if r.id in visited]
+        unreachable = [r.id for r in rooms if r.id not in visited]
+        privacy_violations: list[str] = []
+
+        # 7B. Vertical staircase alignment check (HARD ERROR if misaligned across adjacent floors!)
+        for f_idx in range(layout.floors - 1):
+            st_lo = next((r for r in rooms if r.floor == f_idx and r.room_type == "staircase"), None)
+            st_hi = next((r for r in rooms if r.floor == f_idx + 1 and r.room_type == "staircase"), None)
+            if st_lo and st_hi:
+                drift = max(
+                    abs(st_lo.x - st_hi.x),
+                    abs(st_lo.y - st_hi.y),
+                    abs(st_lo.width - st_hi.width),
+                    abs(st_lo.height - st_hi.height),
+                )
+                if drift > 0.1:
+                    issues.append(
+                        CriticIssue(
+                            severity="error",
+                            code="STAIRCASE_MISALIGNED",
+                            room_ids=[st_lo.id, st_hi.id],
+                            message=f"Staircase shaft drifts by {drift:.2f} ft between Floor {f_idx} and Floor {f_idx + 1}.",
+                            suggested_fix="Pin staircase (x, y, width, height) identically across every floor.",
+                        )
+                    )
+
+        # 7C. Wet-wall plumbing stack advisory check (WARNING)
+        lower_wet = [r for r in rooms if r.floor == 0 and r.room_type in {"toilet", "bathroom", "kitchen", "utility"}]
+        if lower_wet:
+            for r in rooms:
+                if r.floor > 0 and r.room_type in {"toilet", "bathroom"}:
+                    min_d = min(((r.cx - lw.cx) ** 2 + (r.cy - lw.cy) ** 2) ** 0.5 for lw in lower_wet)
+                    if min_d > 6.5:
+                        issues.append(
+                            CriticIssue(
+                                severity="warning",
+                                code="WET_STACK_MISALIGNED",
+                                room_ids=[r.id],
+                                message=f"Floor {r.floor} {r.name} is {min_d:.1f} ft away from any ground-floor wet wall.",
+                                suggested_fix="Align upper-floor toilets closer to ground-floor toilets/kitchen to reduce plumbing runs.",
+                            )
+                        )
+    else:
+        reachable, unreachable, privacy_violations = door_graph_bfs_reachability(rooms, layout.doors, entry_id)
     for rid in privacy_violations:
         rm = by_id[rid]
         issues.append(
