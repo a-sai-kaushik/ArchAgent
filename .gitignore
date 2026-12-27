@@ -1,0 +1,33 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python cache & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Local environment secrets/overrides
+.env
+
+# Persisted local vector database & generated outputs
+data/chroma_db/
+outputs/
+
+# Ollama model store safety net (relocated to E:\OllamaModels)
+blobs/
+manifests/
+manifests-v2/
+metadata/
+
+# IDE / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

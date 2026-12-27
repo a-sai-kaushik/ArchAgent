@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "archagent"
+version = "0.1.0"
+description = "100% offline multi-agent architectural floor plan generator using Ollama, LangGraph, ChromaDB, Shapely, SVG/PNG, and Three.js"
+readme = "README.md"
+requires-python = ">=3.12"
+# Single dependency source of truth; see requirements.lock for pinned offline installs.
+dependencies = [
+    "ollama>=0.4.7,<1.0.0",
+    "langgraph>=0.3.0,<2.0.0",
+    "langchain>=0.3.0,<2.0.0",
+    "langchain-core>=0.3.0,<2.0.0",
+    "langchain-ollama>=0.2.3,<2.0.0",
+    "langchain-chroma>=0.2.0,<2.0.0",
+    "langchain-community>=0.3.0,<2.0.0",
+    "langchain-text-splitters>=0.3.0,<2.0.0",
+    "chromadb>=0.6.0,<2.0.0",
+    "pypdf>=5.0.0,<7.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "shapely>=2.0.6,<3.0.0",
+    "svgwrite>=1.4.3,<2.0.0",
+    "matplotlib>=3.9.0,<4.0.0",
+    "numpy>=1.26.0,<3.0.0",
+    "pillow>=10.4.0,<13.0.0",
+    "pandas>=2.2.0,<4.0.0",
+    "streamlit>=1.40.0,<2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+    "ruff>=0.8.0,<1.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]
