@@ -40,29 +40,68 @@ def _stair_spec(floor_idx: int) -> RoomSpec:
         room_type="staircase",
         floor=floor_idx,
         preferred_zone="mid_right",
-        target_area_sqft=max(72.0, min(tgt, 96.0)),
+        target_area_sqft=max(76.0, min(tgt, 96.0)),
         max_area_sqft=max_c,
-        min_width_ft=min_w,
+        min_width_ft=max(min_w, 6.5),
         priority=1,
         is_circulation=True,
         is_requested=False,
     )
 
 
-def split_brief_by_floor(brief: ArchitecturalBrief) -> dict[int, list[RoomSpec]]:
-    """Split a multi-floor brief using the typical Indian residential duplex/triplex program.
+def _compute_shared_multifloor_envelope(
+    per_floor: dict[int, list[RoomSpec]],
+    buildable: BuildableBounds,
+    *,
+    cap_human_scale: bool,
+) -> BuildableBounds:
+    """Compute a single shared envelope sized for the LARGEST floor — never crushed to Ground alone!"""
+    max_demand = max(
+        sum(max(24.0, r.target_area_sqft) for r in fl_rooms)
+        for fl_rooms in per_floor.values()
+        if fl_rooms
+    )
+    if cap_human_scale:
+        desired_area = min(buildable.area_sqft, max(max_demand * 1.28, 520.0))
+    else:
+        # When Human-scale cap is OFF, expand generously across the buildable plot!
+        desired_area = min(buildable.area_sqft, max(max_demand * 1.45, buildable.area_sqft * 0.85))
 
-    - Ground (floor=0): Living, Dining, Kitchen, optional Parking/Foyer/Pooja/Utility, 1 Guest Bed (if >=3BHK),
-      1 Common Toilet + locked Staircase.
-    - First (floor=1): Master Bedroom + Master Toilet, secondary Bedroom(s), Family Lounge (living_f1),
-      Common Toilet, optional Balcony/Study + locked Staircase.
-    - Second (floor=2, triplex): Extra Bedroom(s)/Study/Family Lounge + Common Toilet + Balcony + locked Staircase.
+    aspect = buildable.width / max(buildable.height, 1.0)
+    env_h = min(buildable.height, max(20.0, (desired_area / max(aspect, 0.5)) ** 0.5))
+    env_w = min(buildable.width, max(20.0, desired_area / max(env_h, 1.0)))
+    # Snap cleanly to 0.5 ft grid inside buildable
+    env_w = min(buildable.width, round(env_w * 2.0) / 2.0)
+    env_h = min(buildable.height, round(env_h * 2.0) / 2.0)
+    env_x = round(buildable.x + round(((buildable.width - env_w) / 2.0) * 4.0) / 4.0, 4)
+    env_y = buildable.y  # Anchored to front road edge (y=0 setback)
+    return BuildableBounds(x=env_x, y=env_y, width=round(env_w, 4), height=round(env_h, 4))
+
+
+def split_brief_by_floor(brief: ArchitecturalBrief) -> dict[int, list[RoomSpec]]:
+    """Split a multi-floor brief across floors 0..floors-1.
+
+    - If the prompt/brief already assigns explicit per-floor rooms (any `r.floor > 0`),
+      HONOR those floor assignments strictly and add ONLY the locked `staircase_f{k}`
+      shaft on each floor (zero unrequested lounges, studies, or extra toilets!).
+    - Otherwise (shorthand prompts like "3BHK duplex"), apply the typical Indian
+      residential duplex/triplex program split.
     """
     floors = max(1, min(3, int(brief.floors)))
     if floors == 1:
         return {0: list(brief.rooms)}
 
     base_rooms = [r for r in brief.rooms if r.room_type not in {"corridor", "staircase"}]
+    has_explicit_floors = any(r.floor > 0 for r in base_rooms)
+
+    if has_explicit_floors:
+        by_floor: dict[int, list[RoomSpec]] = {k: [] for k in range(floors)}
+        for r in base_rooms:
+            f_idx = max(0, min(floors - 1, int(r.floor)))
+            by_floor[f_idx].append(r.model_copy(update={"floor": f_idx}))
+        for k in range(floors):
+            by_floor[k].append(_stair_spec(k))
+        return by_floor
     beds = sorted(
         [r for r in base_rooms if r.room_type in {"master_bedroom", "bedroom"}],
         key=lambda b: (0 if b.room_type == "master_bedroom" else 1, b.id),
@@ -353,25 +392,30 @@ def solve_multifloor_plan(
     all_edges: list[ConnectionEdge] = []
     notes: list[str] = []
 
-    # 1. Solve Ground Floor (floor=0) first using CP-SAT or Spine-BSP fallback
+    # Shared envelope sized for the LARGEST floor (never crushed down to a small Ground Floor!)
+    shared_env = _compute_shared_multifloor_envelope(per_floor, buildable, cap_human_scale=cap_human_scale)
+
+    # 1. Solve Ground Floor (floor=0) first inside the shared envelope
     g_brief = brief.model_copy(update={"floors": 1, "rooms": per_floor[0]})
     g_layout: FloorPlanLayout | None = None
     if solver_engine in {"auto", "ortools"}:
         g_layout = solve_floor_plan_cpsat(
             g_brief,
             setbacks=setbacks,
-            buildable=buildable,
+            buildable=shared_env,
             zoning=zoning,
             ceiling_height_ft=ceiling_height_ft,
             ext_thickness_ft=ext_thickness_ft,
             int_thickness_ft=int_thickness_ft,
             cap_human_scale=cap_human_scale,
+            fixed_envelope=True,
+            time_limit_s=7.0,
         )
     if g_layout is None:
         g_layout = solve_floor_plan(
             g_brief,
             setbacks=setbacks,
-            buildable=buildable,
+            buildable=shared_env,
             zoning=zoning,
             ceiling_height_ft=ceiling_height_ft,
             ext_thickness_ft=ext_thickness_ft,
@@ -379,11 +423,10 @@ def solve_multifloor_plan(
             cap_human_scale=cap_human_scale,
         )
 
-    # Ensure ground floor has staircase_f0 placed cleanly inside active_envelope
-    g_env = g_layout.active_envelope
+    # Lock shared multi-floor footprint to the UNION bounding box of shared_env and Ground Floor rooms
+    g_env = shared_env if g_layout.active_envelope.area_sqft < shared_env.area_sqft * 0.85 else g_layout.active_envelope
     stair_g = next((r for r in g_layout.rooms if r.room_type == "staircase"), None)
     if stair_g is None:
-        # Carve a consistent rear-right corner stairwell footprint inside g_env
         sw = min(7.0, round(g_env.width * 0.28, 2))
         sh = min(10.5, round(g_env.height * 0.32, 2))
         sx = round(g_env.x + g_env.width - sw, 4)
@@ -407,7 +450,7 @@ def solve_multifloor_plan(
     # Wet-room centroids on Ground Floor for soft plumbing-stack alignment
     g_wet_centers = [(r.cx, r.cy) for r in g_layout.rooms if r.room_type in {"toilet", "bathroom", "kitchen", "utility"}]
 
-    # 2. Solve Upper Floors (floor = 1 .. floors - 1) with LOCKED staircase footprint
+    # 2. Solve Upper Floors (floor = 1 .. floors - 1) with LOCKED staircase footprint inside g_env
     for k in range(1, floors):
         f_rooms = per_floor[k]
         f_brief = brief.model_copy(update={"floors": 1, "rooms": f_rooms, "allow_hallway": True})
@@ -422,11 +465,13 @@ def solve_multifloor_plan(
                 ceiling_height_ft=ceiling_height_ft,
                 ext_thickness_ft=ext_thickness_ft,
                 int_thickness_ft=int_thickness_ft,
-                cap_human_scale=False,
+                cap_human_scale=cap_human_scale,
                 pinned_rooms=pinned,
                 wet_stack_targets=g_wet_centers,
                 is_upper_floor=True,
                 floor_idx=k,
+                fixed_envelope=True,
+                time_limit_s=7.0,
             )
 
         if upper_layout is not None:
@@ -463,6 +508,22 @@ def solve_multifloor_plan(
             )
         )
 
+    # Tighten shared footprint to the ACTUAL union bounding box of placed rooms across all floors!
+    # Prevents giant unused white boxes in 2D and floating concrete slabs in Three.js 3D.
+    if all_rooms:
+        ux0 = min(r.x for r in all_rooms)
+        uy0 = min(r.y for r in all_rooms)
+        ux1 = max(r.x2 for r in all_rooms)
+        uy1 = max(r.y2 for r in all_rooms)
+        actual_union_env = BuildableBounds(
+            x=round(ux0, 4),
+            y=round(uy0, 4),
+            width=round(ux1 - ux0, 4),
+            height=round(uy1 - uy0, 4),
+        )
+    else:
+        actual_union_env = g_env
+
     return FloorPlanLayout(
         plot_width_ft=brief.plot_width_ft,
         plot_length_ft=brief.plot_length_ft,
@@ -473,7 +534,7 @@ def solve_multifloor_plan(
         staircase_footprint=stair_box,
         setbacks=setbacks,
         buildable=buildable,
-        footprint=g_env,
+        footprint=actual_union_env,
         solver_name=f"multifloor_{g_layout.solver_name}_{floors}f",
         rooms=all_rooms,
         walls=all_walls,

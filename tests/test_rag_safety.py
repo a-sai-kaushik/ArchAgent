@@ -621,3 +621,45 @@ def test_user_rate_override_and_jurisdiction_plumbing_in_compliance_cost():
     assert "user-supplied" in rep.cost.source_label.lower()
 
 
+def test_compliance_cost_normalizes_hot_reloaded_retrieval_diagnostics():
+    """Simulate Streamlit hot-reload returning an older RetrievalDiagnostics class from @st.cache_resource."""
+    from pydantic import BaseModel
+
+    from archagent.agents.compliance_cost import run_compliance_cost
+    from archagent.schemas import ArchitecturalBrief, RetrievalDiagnostics, RoomSpec
+
+    class _StaleRetrievalDiagnostics(BaseModel):
+        category: str
+        query: str = ""
+        mode: str = "vector"
+        hit_count: int = 1
+        top_score: float | None = None
+        error: str = ""
+        notes: str = "Retrieved from local ChromaDB vector index."
+
+    class _StaleCachedStore:
+        def query_with_diagnostics(self, category, query_text, k=2, jurisdiction=None, source_kinds=None):
+            return [], _StaleRetrievalDiagnostics(category=category, query=query_text, mode="vector", hit_count=0)
+
+    class _StubLLM:
+        def invoke(self, _messages):
+            return type("Msg", (), {"content": "Summary."})()
+
+    brief = ArchitecturalBrief(
+        summary="2BHK test",
+        plot_width_ft=30.0,
+        plot_length_ft=40.0,
+        facing="N",
+        bedrooms_count=2,
+        rooms=[RoomSpec(id="living", name="Living", room_type="living", target_area_sqft=180.0)],
+    )
+    ui = UIParameters(plot_width_ft=30.0, plot_length_ft=40.0, facing="N")
+    out = run_compliance_cost(
+        {"brief": brief, "ui_params": ui, "errors": [], "agent_logs": []},
+        store_override=_StaleCachedStore(),
+        llm_override=_StubLLM(),
+    )
+    assert len(out["compliance"].retrieval_diagnostics) == 4
+    assert all(isinstance(d, RetrievalDiagnostics) for d in out["compliance"].retrieval_diagnostics)
+
+

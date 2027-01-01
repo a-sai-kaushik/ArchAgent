@@ -22,18 +22,14 @@ from archagent.schemas import (
 from archagent.standards import COMMON_TOILET_TOKENS, ROOM_AREA_SPECS
 
 _SYSTEM_PROMPT = """You are Agent 1 (Requirement Analyst) for ArchAgent, a professional Indian residential architect.
-Extract a strict single-floor ArchitecturalBrief JSON from the homeowner's prompt.
+Extract a strict ArchitecturalBrief JSON (single-floor, G+1 duplex, or G+2 triplex) from the homeowner's prompt.
 CRITICAL RULES:
-1. STRICT ROOM LOCK: Include ONLY the rooms requested by the homeowner. Do NOT invent bonus rooms (do NOT add foyer, balcony, study, pooja, courtyard, parking, or utility unless explicitly written in the prompt).
-2. Keep floor=0 for every room (single-floor MVP).
-3. If the user only says "2BHK" or "3BHK" without listing individual rooms, include Living, Dining, Kitchen, the requested Bedrooms (master_bedroom + bedroom_2..N), Master Toilet (attached to master_bedroom), and Common Toilet.
-4. If the user gives an explicit list (e.g., "only living, kitchen, 2 bedrooms, 1 bath"), include ONLY those exact rooms.
-5. Keep realistic human-scale Indian target areas in sq.ft (Living ALWAYS >= largest Bedroom!). Example targets: Living 200-260, Master Bedroom 155-185, Bedroom 120-145, Dining 100-130, Kitchen 80-110, Toilet 35-48 (never >55).
-6. Output a clean `connections` list planning circulation BEFORE drawing walls:
-   - Main entry into Living (or Foyer if requested)
-   - Living -> Dining (open_arch), Dining -> Kitchen (open_arch)
-   - Bedrooms and Common Toilet connect to a circulation hallway/lobby (1 entry door each — NEVER connect bedroom to bedroom or kitchen to bedroom).
-7. Use short snake_case room IDs (living, dining, kitchen, master_bedroom, master_toilet, bedroom_2, common_toilet)."""
+1. STRICT ROOM LOCK: Include ONLY the rooms requested by the homeowner. Do NOT invent bonus rooms (do NOT add foyer, balcony, study, pooja, courtyard, parking, utility, pantry, store, lounge, or extra toilets unless explicitly written in the prompt).
+2. Respect explicit per-floor instructions: floor=0 (Ground), floor=1 (First), floor=2 (Second). Use unique floor-suffixed IDs when multi-floor (e.g., bedroom_1_f1, bedroom_1_f2).
+3. Use room_type="pantry" for pantry and room_type="store" for store room (do NOT merge pantry into kitchen).
+4. Set `is_attached_to` to the parent bedroom ID for BOTH attached bathrooms AND bedroom-attached balconies. Common/shared/guest toilets MUST keep is_attached_to=null.
+5. If the user only says "2BHK" or "3BHK" without listing individual rooms, include Living, Dining, Kitchen, requested Bedrooms, Master Toilet (attached), and Common Toilet.
+6. Keep realistic human-scale Indian target areas in sq.ft (Living >= largest Bedroom on its floor; Toilets 35-48, Pantry 45-75, Store 40-70)."""
 
 # Canonical human-scale Indian residential area specs imported from archagent.standards
 
@@ -43,8 +39,11 @@ _OPTIONAL_FEATURE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "pooja": ("pooja", "puja", "prayer", "temple", "mandir"),
     "parking": ("parking", "car port", "carport", "portico", "garage", "car park"),
     "utility": ("utility", "wash area", "laundry", "washing area"),
+    "pantry": ("pantry",),
+    "store": ("store room", "storeroom", "storage room", "storage", "store"),
     "study": ("study", "home office", "office", "workspace"),
     "balcony": ("sit-out", "sitout", "verandah", "veranda", "balcony", "porch"),
+    "terrace": ("open terrace", "roof terrace", "terrace", "deck"),
     "foyer": ("foyer", "entrance lobby", "vestibule"),
 }
 
@@ -53,6 +52,8 @@ _OPTIONAL_ROOM_TYPES: set[RoomType] = {
     "pooja",
     "parking",
     "utility",
+    "pantry",
+    "store",
     "study",
     "balcony",
     "foyer",
@@ -102,9 +103,12 @@ def _parse_exclusions(prompt: str) -> dict[str, bool]:
         "no_pooja": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:pooja|puja|prayer)\b", low)),
         "no_courtyard": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:courtyard|ots)\b", low)),
         "no_utility": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:utility|laundry|wash\s+area)\b", low)),
+        "no_pantry": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?pantry\b", low)),
+        "no_store": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:store\s+room|storeroom|storage|store)\b", low)),
         "no_parking": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:parking|garage|carport|portico)\b", low)),
         "no_study": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:study|office)\b", low)),
         "no_balcony": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:balcony|verandah|veranda|sit-?out)\b", low)),
+        "no_terrace": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:open\s+terrace|roof\s+terrace|terrace|deck)\b", low)),
         "no_foyer": bool(re.search(rf"\b{neg}\s+(?:a\s+|any\s+)?(?:foyer|vestibule)\b", low)),
     }
 
@@ -159,17 +163,267 @@ def _apply_human_scale_caps(room: RoomSpec) -> RoomSpec:
         target = default_target
     if room.room_type in {"toilet", "bathroom", "pooja", "utility", "foyer"}:
         target = min(target, max_cap * 0.9)
+    if room.room_type == "parking":
+        # Real single-car Indian parking bay needs ~10-12' x 16-18' (never shrink to 110 sq.ft!)
+        target = max(target, 185.0)
+        new_max = max(room.max_area_sqft or max_cap, 260.0)
+        new_min_w = max(min(room.min_width_ft, 11.5), min_w * 0.9)
+    elif room.room_type in {"toilet", "bathroom", "pooja", "utility", "pantry", "store"}:
+        new_max = room.max_area_sqft or max_cap
+        # Prevent LLM hallucinations like min_width_ft=8.0 on a tiny toilet/utility
+        new_min_w = max(min(room.min_width_ft, 6.0), min_w * 0.9)
+    else:
+        new_max = room.max_area_sqft or max_cap
+        new_min_w = max(room.min_width_ft, min_w * 0.9)
     return room.model_copy(
         update={
             "target_area_sqft": round(target, 1),
-            "max_area_sqft": room.max_area_sqft or max_cap,
-            "min_width_ft": max(room.min_width_ft, min_w * 0.9),
+            "max_area_sqft": new_max,
+            "min_width_ft": round(new_min_w, 2),
         }
     )
 
 
+_FLOOR_HEADER_RE = re.compile(
+    r"(?:^|[\n;.])\s*(?:for|in|on)?\s*(?:the\s+)?(ground\s+floor|ground\s+level|g\s+floor|floor\s*0|first\s+floor|1st\s+floor|floor\s*1|\b1f\b|second\s+floor|2nd\s+floor|floor\s*2|\b2f\b)\b[\s:,-]*",
+    re.IGNORECASE,
+)
+
+
+def _floor_token_to_idx(token: str) -> int:
+    t = token.strip().lower()
+    if any(k in t for k in ("second", "2nd", "2f", "floor 2", "floor2")):
+        return 2
+    if any(k in t for k in ("first", "1st", "1f", "floor 1", "floor1")):
+        return 1
+    return 0
+
+
+def _make_spec(
+    rid: str,
+    name: str,
+    rtype: RoomType,
+    floor_idx: int,
+    zone: ZoneBand = "mid_center",
+    *,
+    is_attached_to: str | None = None,
+    target_scale: float = 1.0,
+) -> RoomSpec:
+    tgt, max_c, min_w = ROOM_AREA_SPECS.get(rtype, (100.0, 180.0, 6.0))
+    return RoomSpec(
+        id=rid,
+        name=name,
+        room_type=rtype,
+        floor=floor_idx,
+        preferred_zone=zone,
+        target_area_sqft=round(tgt * target_scale, 1),
+        max_area_sqft=max_c,
+        min_width_ft=round(min_w * 0.9, 2),
+        priority=1 if rtype in {"living", "master_bedroom", "kitchen"} else 2,
+        is_attached_to=is_attached_to,
+        is_circulation=False,
+        is_requested=True,
+    )
+
+
+def _parse_per_floor_clauses(prompt: str) -> dict[int, list[RoomSpec]] | None:
+    """Parse explicit multi-floor prompt clauses into exact floor-scoped RoomSpec lists.
+
+    Handles both G+1 duplex (floors 0, 1) and G+2 triplex (floors 0, 1, 2) reliably,
+    preserving store/pantry, guest rooms, attached bathrooms, and attached balconies.
+    """
+    matches = list(_FLOOR_HEADER_RE.finditer(prompt))
+    if not matches:
+        return None
+
+    sections: list[tuple[int, str]] = []
+    for i, m in enumerate(matches):
+        f_idx = _floor_token_to_idx(m.group(1))
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(prompt)
+        clause = prompt[start:end].strip(" ,.;:\n\t")
+        if clause:
+            sections.append((f_idx, clause))
+
+    distinct_floors = {f for f, _ in sections}
+    if len(distinct_floors) < 2:
+        return None
+
+    word_nums = {"one": 1, "two": 2, "three": 3, "four": 4, "a": 1, "an": 1}
+    by_floor: dict[int, list[RoomSpec]] = {}
+
+    for f_idx, raw_clause in sections:
+        low = raw_clause.lower()
+        rooms_f: list[RoomSpec] = by_floor.setdefault(f_idx, [])
+        existing_ids = {r.id for r in rooms_f}
+        last_bed_id: str | None = None
+        bed_seq = sum(1 for r in rooms_f if r.room_type in {"bedroom", "master_bedroom"})
+        bath_seq = sum(1 for r in rooms_f if r.room_type in {"toilet", "bathroom"})
+
+        def _uniq(base: str, _ids: set[str] = existing_ids) -> str:
+            cand = base
+            n = 2
+            while cand in _ids:
+                cand = f"{base}_{n}"
+                n += 1
+            _ids.add(cand)
+            return cand
+
+        # Track whether a bedroom phrase includes attached bathroom / balcony modifiers
+        def _add_bed(
+            label: str,
+            rtype: RoomType = "bedroom",
+            zone: ZoneBand = "back_left",
+            _f_idx: int = f_idx,
+            _rooms: list[RoomSpec] = rooms_f,
+        ) -> str:
+            nonlocal bed_seq, last_bed_id
+            bed_seq += 1
+            base_id = "master_bedroom" if rtype == "master_bedroom" else ("guest_room" if "guest" in label.lower() else f"bedroom_{bed_seq}")
+            rid = _uniq(f"{base_id}_f{_f_idx}")
+            _rooms.append(_make_spec(rid, label, rtype, _f_idx, zone))
+            last_bed_id = rid
+            return rid
+
+        # Scan in-order room tokens to preserve attachment ("bedroom with attached bathroom and balcony")
+        if re.search(r"\b(?:living(?:\s+(?:area|room))?|hall)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"living_f{f_idx}"), "Living Area" if f_idx == 0 else "Family Lounge", "living", f_idx, "front_center"))
+        if re.search(r"\bdining(?:\s+(?:area|room|hall))?\b", low) and not re.search(r"\b(?:no|without)\s+dining\b", low):
+            rooms_f.append(_make_spec(_uniq(f"dining_f{f_idx}"), "Dining", "dining", f_idx, "mid_center"))
+        if re.search(r"\bopen[\s-]+kitchen\b", low):
+            rooms_f.append(_make_spec(_uniq(f"kitchen_f{f_idx}"), "Open Kitchen", "kitchen", f_idx, "mid_left"))
+        elif re.search(r"\bkitchen\b", low) and not re.search(r"\b(?:no|without)\s+kitchen\b", low):
+            rooms_f.append(_make_spec(_uniq(f"kitchen_f{f_idx}"), "Kitchen", "kitchen", f_idx, "mid_left"))
+        if re.search(r"\bpantry\b", low):
+            scale = 0.85 if "small pantry" in low else 1.0
+            rooms_f.append(_make_spec(_uniq(f"pantry_f{f_idx}"), "Pantry", "pantry", f_idx, "mid_left", target_scale=scale))
+        if re.search(r"\b(?:store\s+room|storeroom|storage\s+room|storage|store)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"store_f{f_idx}"), "Store Room", "store", f_idx, "back_left"))
+        if re.search(r"\b(?:pooja|puja|prayer|mandir)(?:\s+room)?\b", low):
+            rooms_f.append(_make_spec(_uniq(f"pooja_f{f_idx}"), "Pooja Room", "pooja", f_idx, "mid_right"))
+        if re.search(r"\b(?:utility|wash\s+area|laundry)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"utility_f{f_idx}"), "Utility", "utility", f_idx, "back_right"))
+        if re.search(r"\b(?:parking|car\s*port|portico|garage)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"parking_f{f_idx}"), "Parking", "parking", f_idx, "front_right"))
+        if re.search(r"\b(?:study|home\s+office|office|workspace)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"study_f{f_idx}"), "Study", "study", f_idx, "back_left"))
+        if re.search(r"\b(?:foyer|vestibule)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"foyer_f{f_idx}"), "Foyer", "foyer", f_idx, "front_center"))
+        if re.search(r"\b(?:courtyard|ots)\b", low):
+            rooms_f.append(_make_spec(_uniq(f"courtyard_f{f_idx}"), "Courtyard", "courtyard", f_idx, "mid_center"))
+
+        # Common / shared / guest / powder bathrooms (ALWAYS unattached!)
+        if re.search(r"\b(?:common|shared|guest|public|powder)\s+(?:bath(?:room)?|toilet|wash\s*room|wc)\b", low):
+            bath_seq += 1
+            rooms_f.append(_make_spec(_uniq(f"common_bathroom_f{f_idx}"), "Common Bathroom", "toilet", f_idx, "mid_right", is_attached_to=None))
+
+        # Guest bedroom on this floor
+        if re.search(r"\bguest\s+(?:bed\s*room|bedroom|room)\b", low):
+            _add_bed("Guest Room", "bedroom", "back_right")
+
+        # Master bedroom
+        if re.search(r"\bmaster\s+bed\s*room\b", low):
+            _add_bed("Master Bedroom", "master_bedroom", "back_left")
+
+        # General bedrooms ("2 bedrooms", "a bed room", etc. — exclude already-counted "guest/master bedroom")
+        cleaned_for_beds = re.sub(r"\b(?:guest|master)\s+bed\s*rooms?\b", " ", low)
+        if re.search(r"\b(?:\d+|two|three|four)\s+bed\s*rooms?\b", cleaned_for_beds):
+            cleaned_for_beds = re.sub(
+                r"\b(?:one|a|an)\s+bed\s*rooms?\s+(?:having|with)\s+(?:an?\s+)?attached\b",
+                " ",
+                cleaned_for_beds,
+            )
+        m_bed = re.search(r"\b(\d+|one|two|three|four|a|an)\s+bed\s*rooms?\b", cleaned_for_beds)
+        if m_bed:
+            tok = m_bed.group(1)
+            cnt = int(tok) if tok.isdigit() else word_nums.get(tok, 1)
+            for bi in range(cnt):
+                _add_bed(f"Bedroom {bed_seq + 1}", "bedroom", "back_left" if bi % 2 == 0 else "back_right")
+        elif re.search(r"\bbed\s*rooms?\b", cleaned_for_beds):
+            _add_bed(f"Bedroom {bed_seq + 1}", "bedroom", "back_left")
+
+        # Attached bathroom(s) on this floor (e.g., "with attached bathroom", "one bedroom having attached bathroom")
+        m_att = re.search(r"\b(\d+|one|two|three|a|an)?\s*bed\s*rooms?\s+(?:having|with)\s+(?:an?\s+)?attached\s+(?:bath(?:room)?|toilet|wc)\b", low)
+        has_att_generic = bool(re.search(r"\battached\s+(?:bath(?:room)?|toilet|wc)\b", low))
+        if has_att_generic or m_att:
+            floor_beds = [r for r in rooms_f if r.room_type in {"master_bedroom", "bedroom"}]
+            att_count = 1
+            if re.search(r"\b(?:both|2|two)\s+bed\s*rooms?\s+(?:having|with)\s+(?:an?\s+)?attached\b", low):
+                att_count = min(2, len(floor_beds))
+            elif re.search(r"\battached\s+(?:bath(?:room)?s|toilets)\b", low) and re.search(r"\b2|two|both\b", low):
+                att_count = min(2, len(floor_beds))
+            for ai in range(min(att_count, len(floor_beds))):
+                parent = floor_beds[ai]
+                bath_seq += 1
+                rooms_f.append(
+                    _make_spec(
+                        _uniq(f"{parent.id}_bath"),
+                        f"{parent.name} Bath",
+                        "bathroom",
+                        f_idx,
+                        parent.preferred_zone,
+                        is_attached_to=parent.id,
+                    )
+                )
+
+        # Balcony (attached to bedroom when mentioned in the same bedroom clause!)
+        if re.search(r"\b(?:balcony|verandah|veranda|sit-?out)\b", low) and not re.search(r"\b(?:no|without)\s+balcony\b", low):
+            floor_beds = [r for r in rooms_f if r.room_type in {"master_bedroom", "bedroom"}]
+            attach_target: str | None = None
+            if floor_beds and (
+                re.search(r"bed\s*room.*balcony", low)
+                or re.search(r"attached.*and\s+(?:a\s+)?balcony", low)
+                or not any(r.room_type == "living" for r in rooms_f)
+            ):
+                attach_target = floor_beds[-1].id if last_bed_id is None else last_bed_id
+            rooms_f.append(
+                _make_spec(
+                    _uniq(f"balcony_f{f_idx}"),
+                    f"{next((b.name for b in floor_beds if b.id == attach_target), 'Balcony')} Balcony" if attach_target else "Balcony",
+                    "balcony",
+                    f_idx,
+                    "front_center" if attach_target is None else "back_left",
+                    is_attached_to=attach_target,
+                )
+            )
+
+        # Open Terrace / Roof Terrace / Deck (always unattached outdoor space connected to landing/hub!)
+        if re.search(r"\b(?:open\s+terrace|roof\s+terrace|terrace|deck)\b", low) and not re.search(r"\b(?:no|without)\s+(?:open\s+|roof\s+)?(?:terrace|deck)\b", low):
+            rooms_f.append(
+                RoomSpec(
+                    id=_uniq(f"open_terrace_f{f_idx}"),
+                    name="Open Terrace",
+                    room_type="balcony",
+                    floor=f_idx,
+                    preferred_zone="front_center",
+                    target_area_sqft=120.0,
+                    max_area_sqft=240.0,
+                    min_width_ft=6.0,
+                    priority=2,
+                    is_attached_to=None,
+                    is_circulation=False,
+                    is_requested=True,
+                )
+            )
+
+    if sum(len(v) for v in by_floor.values()) == 0:
+        return None
+    return by_floor
+
+
 def build_canonical_connections(rooms: list[RoomSpec]) -> list[ConnectionEdge]:
-    """Build a clean, architect-grade single-entry circulation graph for the rooms."""
+    """Build a clean, architect-grade single-entry circulation graph per floor."""
+    floors_present = sorted({r.floor for r in rooms})
+    if len(floors_present) > 1:
+        all_edges: list[ConnectionEdge] = []
+        for f_idx in floors_present:
+            f_rooms = [r for r in rooms if r.floor == f_idx]
+            f_edges = build_canonical_connections(f_rooms)
+            if f_idx > 0:
+                f_edges = [e for e in f_edges if e.from_room != "EXTERIOR"]
+            all_edges.extend(f_edges)
+        return all_edges
+
     by_type: dict[RoomType, list[RoomSpec]] = {}
     for r in rooms:
         by_type.setdefault(r.room_type, []).append(r)
@@ -195,7 +449,6 @@ def build_canonical_connections(rooms: list[RoomSpec]) -> list[ConnectionEdge]:
     study = by_type.get("study", [None])[0]
     courtyard = by_type.get("courtyard", [None])[0]
     parking = by_type.get("parking", [None])[0]
-    balcony = by_type.get("balcony", [None])[0]
     hall = by_type.get("corridor", [None])[0]
 
     # Entry node
@@ -216,24 +469,28 @@ def build_canonical_connections(rooms: list[RoomSpec]) -> list[ConnectionEdge]:
     # Optional service/feature links (strictly single-entry)
     if kitchen and utility:
         add(kitchen.id, utility.id, "door")
-    if pooja and (living or dining):
-        add((living or dining).id, pooja.id, "door")  # type: ignore[union-attr]
+    pantry = by_type.get("pantry", [None])[0]
+    store = by_type.get("store", [None])[0]
+    if pantry and (kitchen or dining or living):
+        add((kitchen or dining or living).id, pantry.id, "door")  # type: ignore[union-attr]
+    if pooja and (living or dining or kitchen):
+        add((living or dining or kitchen).id, pooja.id, "door")  # type: ignore[union-attr]
     if courtyard and (dining or living):
         add((dining or living).id, courtyard.id, "open_arch")  # type: ignore[union-attr]
-    if balcony and living:
-        add(living.id, balcony.id, "door")
     if parking and (foyer or living):
         add(parking.id, (foyer or living).id, "door")  # type: ignore[union-attr]
 
     # Private circulation hub — prefer dedicated hallway spine when present
-    private_hub = hall or dining or living
+    private_hub = hall or dining or living or (rooms[0] if rooms else None)
     if hall and (dining or living):
         add((dining or living).id, hall.id, "open_arch")  # type: ignore[union-attr]
 
+    if store and private_hub:
+        add(private_hub.id, store.id, "door")
     if study and private_hub:
         add(private_hub.id, study.id, "door")
 
-    # Every bedroom gets EXACTLY 1 entry door from private_hub (+ max 1 attached toilet)
+    # Every bedroom gets EXACTLY 1 entry door from private_hub (+ max 1 attached toilet, optional attached balcony)
     all_beds = by_type.get("master_bedroom", []) + by_type.get("bedroom", [])
     attached_ids: set[str] = set()
     for t in by_type.get("toilet", []) + by_type.get("bathroom", []):
@@ -241,8 +498,16 @@ def build_canonical_connections(rooms: list[RoomSpec]) -> list[ConnectionEdge]:
             add(t.is_attached_to, t.id, "attached_door")
             attached_ids.add(t.id)
 
+    for bal in by_type.get("balcony", []):
+        if bal.is_attached_to and any(b.id == bal.is_attached_to for b in all_beds):
+            add(bal.is_attached_to, bal.id, "attached_door")
+        elif living:
+            add(living.id, bal.id, "door")
+        elif private_hub:
+            add(private_hub.id, bal.id, "door")
+
     for b in all_beds:
-        if private_hub:
+        if private_hub and b.id != private_hub.id:
             add(private_hub.id, b.id, "door")
 
     # Common (unattached) toilets connect ONLY to private_hub (1 door total!)
@@ -272,9 +537,9 @@ def build_default_rooms(
                 name="Car Parking",
                 room_type="parking",
                 preferred_zone="front_right",
-                target_area_sqft=140.0,
-                max_area_sqft=185.0,
-                min_width_ft=9.0,
+                target_area_sqft=200.0,
+                max_area_sqft=280.0,
+                min_width_ft=10.5,
                 priority=2,
             )
         )
@@ -329,6 +594,19 @@ def build_default_rooms(
                 max_area_sqft=90.0,
                 min_width_ft=4.5,
                 priority=3,
+            )
+        )
+    if "terrace" in features:
+        rooms.append(
+            RoomSpec(
+                id="open_terrace",
+                name="Open Terrace",
+                room_type="balcony",
+                preferred_zone="front_center",
+                target_area_sqft=120.0,
+                max_area_sqft=240.0,
+                min_width_ft=6.0,
+                priority=2,
             )
         )
 
@@ -541,9 +819,63 @@ def _filter_and_lock_rooms(
     explicit_mode = _is_explicit_room_list(raw_prompt)
     strict = ui.strict_room_lock
 
+    # Fast, deterministic path when user explicitly specifies rooms per floor (G+1 duplex / G+2 triplex)!
+    per_floor_explicit = _parse_per_floor_clauses(raw_prompt)
+    if per_floor_explicit:
+        all_floor_rooms: list[RoomSpec] = []
+        for f_idx in sorted(per_floor_explicit):
+            for rm in per_floor_explicit[f_idx]:
+                if exclusions.get(f"no_{rm.room_type}", False):
+                    continue
+                if exclusions.get("no_terrace", False) and ("terrace" in rm.id.lower() or "terrace" in rm.name.lower()):
+                    continue
+                if not allow_attached_bath and rm.room_type in {"toilet", "bathroom"} and rm.is_attached_to:
+                    continue
+                all_floor_rooms.append(rm)
+        total_beds = sum(1 for r in all_floor_rooms if r.room_type in {"master_bedroom", "bedroom"})
+        floors_needed = max(ui.floors, detect_floors_from_prompt(raw_prompt, fallback=ui.floors), max(per_floor_explicit) + 1)
+        floors_final = max(2, min(3, floors_needed))
+        # Ensure room floors stay within 0..floors_final-1
+        all_floor_rooms = [r for r in all_floor_rooms if r.floor < floors_final]
+        floor_desc = "G+1 duplex" if floors_final == 2 else "G+2 triplex"
+        next_hid = len(intent.hard_constraints) + 1
+        intent.hard_constraints.append(
+            ExtractedConstraint(
+                id=f"H{next_hid}",
+                kind="hard",
+                category="room_count",
+                target_rooms=["bedroom"],
+                value=f"{total_beds} bedroom(s) across {floors_final} floors",
+                numeric_value=float(total_beds),
+                source_phrase="explicit per-floor prompt",
+            )
+        )
+        return ArchitecturalBrief(
+            summary=f"{total_beds}BHK {floor_desc} {ui.facing}-facing residence on {ui.plot_width_ft:.0f}x{ui.plot_length_ft:.0f} ft plot (per-floor locked)",
+            plot_width_ft=ui.plot_width_ft,
+            plot_length_ft=ui.plot_length_ft,
+            facing=ui.facing,
+            floors=floors_final,
+            finish_tier=ui.finish_tier,
+            budget_inr=ui.budget_inr,
+            bedrooms_count=max(1, total_beds),
+            special_features=sorted(f for f in prompt_feats if not exclusions.get(f"no_{f}", False)),
+            strict_room_lock=strict,
+            explicit_room_list_mode=True,
+            allow_hallway=allow_hallway,
+            allow_attached_bath=allow_attached_bath,
+            excluded_features=excluded_labels,
+            layout_variant=variant,
+            intent=intent,
+            rooms=all_floor_rooms,
+            adjacencies=[],
+            connections=build_canonical_connections(all_floor_rooms),
+        )
+
     # Append explicit exclusion & room-count hard constraints to SpatialIntent audit list
     next_hid = len(intent.hard_constraints) + 1
     for excl in excluded_labels:
+        next_hid = len(intent.hard_constraints) + 1
         intent.hard_constraints.append(
             ExtractedConstraint(
                 id=f"H{next_hid}",
@@ -556,6 +888,7 @@ def _filter_and_lock_rooms(
         )
         next_hid += 1
     if prompt_bhk is not None:
+        next_hid = len(intent.hard_constraints) + 1
         intent.hard_constraints.append(
             ExtractedConstraint(
                 id=f"H{next_hid}",
@@ -569,6 +902,7 @@ def _filter_and_lock_rooms(
         )
         next_hid += 1
     if prompt_toilets is not None:
+        next_hid = len(intent.hard_constraints) + 1
         intent.hard_constraints.append(
             ExtractedConstraint(
                 id=f"H{next_hid}",
@@ -687,22 +1021,30 @@ def _filter_and_lock_rooms(
         if r.room_type == "corridor":
             continue
         # Explicit negative exclusions ALWAYS win (even if strict lock is off)
-        if exclusions.get(f"no_{r.room_type}", False):
+        is_terrace_room = "terrace" in r.id.lower() or "terrace" in r.name.lower()
+        if exclusions.get(f"no_{r.room_type}", False) and not (is_terrace_room and not exclusions.get("no_terrace", False)):
+            continue
+        if exclusions.get("no_terrace", False) and is_terrace_room:
             continue
         # Drop attached/master toilet when user says "no bathroom in master bedroom"
         if not allow_attached_bath and r.room_type in {"toilet", "bathroom"}:
             if r.is_attached_to or "master" in r.id.lower() or "master" in r.name.lower() or "attached" in r.name.lower():
                 continue
-        if strict and r.room_type in _OPTIONAL_ROOM_TYPES and r.room_type not in allowed_feats:
-            continue
+        if strict and r.room_type in _OPTIONAL_ROOM_TYPES:
+            if is_terrace_room:
+                if "terrace" not in allowed_feats:
+                    continue
+            elif r.room_type not in allowed_feats:
+                continue
         if r.room_type == "dining" and not include_dining:
             continue
         if r.room_type == "kitchen" and not include_kitchen:
             continue
         if r.room_type in singleton_types:
-            if r.room_type in seen_singletons:
+            skey = "terrace" if is_terrace_room else r.room_type
+            if skey in seen_singletons:
                 continue
-            seen_singletons.add(r.room_type)
+            seen_singletons.add(skey)
 
         rid = re.sub(r"[^a-z0-9_]", "_", r.id.strip().lower()).strip("_") or f"{r.room_type}_{idx + 1}"
         base_rid = rid
@@ -777,6 +1119,13 @@ def _filter_and_lock_rooms(
 
     # Ensure requested features exist
     for feat in sorted(allowed_feats):
+        if feat == "terrace":
+            if not any("terrace" in r.id.lower() or "terrace" in r.name.lower() for r in clean_rooms):
+                cand = next((r for r in default_rooms if r.id == "open_terrace"), None)
+                if cand and cand.id not in seen_ids:
+                    clean_rooms.append(cand)
+                    seen_ids.add(cand.id)
+            continue
         ftype = "kitchen" if feat == "open_kitchen" else feat
         if ftype in _OPTIONAL_ROOM_TYPES and ftype not in types_present and ftype in default_by_type:
             cand = default_by_type[ftype]
@@ -869,11 +1218,12 @@ def run_requirement_analyst(state: ArchAgentState, llm_override=None) -> dict:
     errors = list(state.get("errors") or [])
     logs = list(state.get("agent_logs") or [])
 
+    detected_floors_hint = detect_floors_from_prompt(raw_prompt, fallback=ui.floors)
     user_msg = (
         f"Homeowner request: {raw_prompt}\n\n"
         f"Authoritative sidebar parameters:\n"
         f"- Plot: {ui.plot_width_ft} x {ui.plot_length_ft} ft | Facing: {ui.facing}\n"
-        f"- Single-floor MVP (floors=1) | Tier: {ui.finish_tier}\n"
+        f"- Floors: {detected_floors_hint} (0=Ground, 1=First, 2=Second) | Tier: {ui.finish_tier}\n"
         f"- Strict Room Lock: {'ON — include ONLY explicitly requested rooms' if ui.strict_room_lock else 'OFF'}\n"
     )
 

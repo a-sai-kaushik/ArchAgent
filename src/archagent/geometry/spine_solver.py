@@ -491,6 +491,66 @@ def _place_connections_and_prune(
     )
     active_edges.append(ConnectionEdge(from_room="EXTERIOR", to_room=entry_room.id, connection_type="main_entry"))
 
+    # Wide exterior driveway / garage gate for every Car Parking bay (enter directly from outside road!)
+    tol_ext = 0.25
+    for pk in rooms:
+        if pk.room_type != "parking":
+            continue
+        if abs(pk.y - envelope.y) <= tol_ext:
+            gate_w = round(max(6.0, min(11.5, pk.width - 1.0)), 2)
+            doors.append(
+                DoorOpening(
+                    id=f"d_garage_{pk.id}",
+                    floor=pk.floor,
+                    room_a=pk.id,
+                    room_b=None,
+                    x=round(pk.cx, 4),
+                    y=round(pk.y, 4),
+                    width_ft=gate_w,
+                    orientation="horizontal",
+                    is_main_entrance=False,
+                    opening_type="open_arch",
+                    swing_sign=1,
+                )
+            )
+            active_edges.append(ConnectionEdge(from_room="EXTERIOR", to_room=pk.id, connection_type="open_arch"))
+        elif abs(pk.x - envelope.x) <= tol_ext:
+            gate_w = round(max(6.0, min(11.5, pk.height - 1.0)), 2)
+            doors.append(
+                DoorOpening(
+                    id=f"d_garage_{pk.id}",
+                    floor=pk.floor,
+                    room_a=pk.id,
+                    room_b=None,
+                    x=round(pk.x, 4),
+                    y=round(pk.cy, 4),
+                    width_ft=gate_w,
+                    orientation="vertical",
+                    is_main_entrance=False,
+                    opening_type="open_arch",
+                    swing_sign=1,
+                )
+            )
+            active_edges.append(ConnectionEdge(from_room="EXTERIOR", to_room=pk.id, connection_type="open_arch"))
+        elif abs(pk.x2 - (envelope.x + envelope.width)) <= tol_ext:
+            gate_w = round(max(6.0, min(11.5, pk.height - 1.0)), 2)
+            doors.append(
+                DoorOpening(
+                    id=f"d_garage_{pk.id}",
+                    floor=pk.floor,
+                    room_a=pk.id,
+                    room_b=None,
+                    x=round(pk.x2, 4),
+                    y=round(pk.cy, 4),
+                    width_ft=gate_w,
+                    orientation="vertical",
+                    is_main_entrance=False,
+                    opening_type="open_arch",
+                    swing_sign=-1,
+                )
+            )
+            active_edges.append(ConnectionEdge(from_room="EXTERIOR", to_room=pk.id, connection_type="open_arch"))
+
     for edge in planned_connections:
         if edge.connection_type == "main_entry" or edge.from_room == "EXTERIOR":
             continue
@@ -551,6 +611,8 @@ def _place_connections_and_prune(
 
     for r in rooms:
         if r.room_type in {"parking", "corridor", "courtyard"}:
+            continue
+        if "terrace" in r.id.lower() or "terrace" in r.name.lower():
             continue
         is_vent = r.room_type in {"toilet", "bathroom", "utility", "pooja"}
         base_win_cap = 6.0 if high_daylight else 5.0

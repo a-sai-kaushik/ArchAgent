@@ -20,6 +20,8 @@ RoomType = Literal[
     "pooja",
     "courtyard",
     "utility",
+    "pantry",
+    "store",
     "parking",
     "foyer",
     "balcony",

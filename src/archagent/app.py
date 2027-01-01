@@ -38,28 +38,86 @@ st.set_page_config(
 
 PRESETS = [
     {
-        "label": "2BHK North 30×40 (Open kitchen + pooja)",
+        "label": "1. 2BHK 30×40 N (Pooja + Open Kitchen)",
         "prompt": "2BHK single-floor north-facing house on a 30x40 plot with open kitchen and pooja room",
         "w": 30.0,
         "l": 40.0,
         "facing": "N",
         "tier": "standard",
+        "floors": 1,
+        "ceiling_ht": 10.0,
+        "cap_scale": True,
+        "sb": (4.0, 3.0, 2.5, 2.5),
+        "rates": (1850.0, 2350.0),
     },
     {
-        "label": "3BHK West 40×50 (Parking + utility)",
-        "prompt": "3BHK west-facing house on a 40x50 plot with car parking, open kitchen, and utility area",
+        "label": "2. 3BHK 40×50 W (Parking + Utility)",
+        "prompt": "3BHK single-floor west-facing house on a 40x50 plot with car parking, open kitchen, and utility area",
         "w": 40.0,
         "l": 50.0,
         "facing": "W",
         "tier": "standard",
+        "floors": 1,
+        "ceiling_ht": 10.5,
+        "cap_scale": True,
+        "sb": (5.0, 3.0, 3.0, 3.0),
+        "rates": (1850.0, 2350.0),
     },
     {
-        "label": "Strict custom list (50×60 garden buffer)",
-        "prompt": "only living, kitchen, 2 bedrooms, and 1 bathroom on a 50x60 north-facing plot",
+        "label": "3. Strict Lock 50×60 E (Garden Buffer)",
+        "prompt": "only living, kitchen, 2 bedrooms, and 1 common bathroom on a 50x60 east-facing plot",
         "w": 50.0,
         "l": 60.0,
-        "facing": "N",
+        "facing": "E",
         "tier": "luxury",
+        "floors": 1,
+        "ceiling_ht": 10.0,
+        "cap_scale": True,
+        "sb": (6.0, 4.0, 4.0, 4.0),
+        "rates": (2400.0, 3200.0),
+    },
+    {
+        "label": "4. 2BHK 35×45 N (Open Terrace)",
+        "prompt": "2BHK single-floor north-facing house on a 35x45 plot with open terrace and pooja room",
+        "w": 35.0,
+        "l": 45.0,
+        "facing": "N",
+        "tier": "standard",
+        "floors": 1,
+        "ceiling_ht": 10.0,
+        "cap_scale": True,
+        "sb": (5.0, 3.0, 3.0, 3.0),
+        "rates": (1850.0, 2350.0),
+    },
+    {
+        "label": "5. G+2 Triplex 40×50 E (2F Terrace)",
+        "prompt": (
+            "for ground floor build a living area, kitchen, dining, and common bathroom\n"
+            "in first floor build 2 bedrooms with one bedroom having attached bathroom\n"
+            "in second floor build 1 bedroom and an open terrace"
+        ),
+        "w": 40.0,
+        "l": 50.0,
+        "facing": "E",
+        "tier": "standard",
+        "floors": 3,
+        "ceiling_ht": 10.5,
+        "cap_scale": False,
+        "sb": (6.0, 4.0, 3.0, 3.0),
+        "rates": (2000.0, 2600.0),
+    },
+    {
+        "label": "6. G+1 Duplex 30×40 N (3BHK)",
+        "prompt": "3BHK duplex house on a 30x40 north-facing plot",
+        "w": 30.0,
+        "l": 40.0,
+        "facing": "N",
+        "tier": "standard",
+        "floors": 2,
+        "ceiling_ht": 10.0,
+        "cap_scale": True,
+        "sb": (4.0, 3.0, 2.5, 2.5),
+        "rates": (1900.0, 2450.0),
     },
 ]
 
@@ -93,6 +151,26 @@ def _apply_preset(preset: dict) -> None:
     st.session_state["plot_l"] = preset["l"]
     st.session_state["facing"] = preset["facing"]
     st.session_state["tier"] = preset["tier"]
+    st.session_state["budget_lakhs"] = 0.0
+    st.session_state["ceiling_ht"] = preset["ceiling_ht"]
+    st.session_state["max_iter"] = 4
+    st.session_state["strict_room_lock"] = True
+    st.session_state["cap_human_scale"] = preset["cap_scale"]
+    st.session_state["layout_variant"] = 0
+    st.session_state["solver_engine"] = "auto"
+    st.session_state["floors_count"] = preset["floors"]
+    sb_f, sb_r, sb_l, sb_rt = preset["sb"]
+    st.session_state["use_user_setbacks"] = True
+    st.session_state["sb_front"] = sb_f
+    st.session_state["sb_rear"] = sb_r
+    st.session_state["sb_left"] = sb_l
+    st.session_state["sb_right"] = sb_rt
+    r_lo, r_hi = preset["rates"]
+    st.session_state["use_user_rates"] = True
+    st.session_state["user_rate_low"] = r_lo
+    st.session_state["user_rate_high"] = r_hi
+    st.session_state["pending_clarify_prompt"] = None
+    st.session_state["pending_area_conflict"] = None
 
 
 def _is_llm_degraded(state: dict) -> bool:
@@ -156,6 +234,10 @@ def _render_status_badges(state: dict) -> None:
 
 settings = get_settings()
 store = get_knowledge_store()
+if not isinstance(store, LocalKnowledgeStore):
+    # Streamlit hot-reloaded rag/store.py while @st.cache_resource kept an older instance
+    get_knowledge_store.clear()
+    store = get_knowledge_store()
 
 # Session defaults initialized once in one place
 st.session_state.setdefault("prompt_text", PRESETS[0]["prompt"])
@@ -185,11 +267,6 @@ st.title("ArchAgent — Offline floor plan studio")
 st.caption(
     "100% local & offline (Ollama + LangGraph + ChromaDB + OR-Tools CP-SAT / Spine-BSP + SVG/PNG/DXF/PDF + Three.js 3D)  •  "
     "Indian residential conceptual norms (Single-floor, G+1 Duplex & G+2 Triplex)"
-)
-st.info(
-    "**CONCEPTUAL (ASSUMPTIONS) mode:** Default setbacks, room dimensions, and indicative cost rates are "
-    "engineering assumptions for early-stage planning — verify locally with a licensed architect/engineer.",
-    icon=":material/science:",
 )
 
 with st.sidebar:
@@ -355,17 +432,18 @@ with st.sidebar:
         rc1, rc2 = st.columns(2)
         user_rate_low = rc1.number_input("Min rate", min_value=0.0, max_value=20000.0, step=50.0, key="user_rate_low", on_change="ignore")
         user_rate_high = rc2.number_input("Max rate", min_value=0.0, max_value=20000.0, step=50.0, key="user_rate_high", on_change="ignore")
-    st.info("Scope: **Single-floor, G+1 Duplex & G+2 Triplex** supported.", icon=":material/layers:")
 
 st.subheader("Describe your home")
-pcols = st.columns(len(PRESETS))
-for col, preset in zip(pcols, PRESETS, strict=False):
-    col.button(
-        preset["label"],
-        width="stretch",
-        on_click=_apply_preset,
-        args=(preset,),
-    )
+for row_start in range(0, len(PRESETS), 3):
+    row_items = PRESETS[row_start : row_start + 3]
+    pcols = st.columns(len(row_items))
+    for col, preset in zip(pcols, row_items, strict=False):
+        col.button(
+            preset["label"],
+            width="stretch",
+            on_click=_apply_preset,
+            args=(preset,),
+        )
 
 raw_prompt = st.text_area(
     "Plain-language architectural prompt",
@@ -736,8 +814,6 @@ if tab_comp.open:
     with tab_comp:
         if state and state.get("compliance"):
             comp = state["compliance"]
-            if comp.zoning_template_name:
-                st.success(f"Matched RAG zoning template: **{comp.zoning_template_name}**", icon=":material/grid_view:")
             st.markdown(f"**Summary:** {comp.summary}")
             cost_status = str(getattr(comp.cost, "status", "INSUFFICIENT_COST_DATA") or "INSUFFICIENT_COST_DATA")
             c1, c2, c3, c4 = st.columns(4)
@@ -753,8 +829,6 @@ if tab_comp.open:
             else:
                 c3.metric("Cost low (INR)", f"{comp.cost.total_low_inr / 1e5:.1f} L")
                 c4.metric("Cost high (INR)", f"{comp.cost.total_high_inr / 1e5:.1f} L")
-                if cost_status == "USER_SUPPLIED":
-                    st.info("Cost estimate uses **USER_SUPPLIED COST** inputs.", icon=":material/edit:")
 
             sb = comp.setbacks
             sb_eval = getattr(comp, "setback_evaluation", None)
@@ -928,8 +1002,6 @@ if tab_brief.open:
                         )
                     else:
                         st.caption("None explicitly stated.")
-                if brief.intent.assumptions:
-                    st.info("Assumptions applied: " + " • ".join(brief.intent.assumptions), icon=":material/info:")
             with st.expander("Raw ArchitecturalBrief JSON"):
                 st.code(brief.model_dump_json(indent=2), language="json")
         else:

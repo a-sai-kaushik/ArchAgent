@@ -372,6 +372,11 @@ def run_compliance_cost(
                         docs, diag = store.query_with_diagnostics(category, query, k=k)
                 else:
                     docs, diag = store.query_with_diagnostics(category, query, k=k)
+                if not isinstance(diag, RetrievalDiagnostics):
+                    # Guard against Streamlit hot-reload class identity mismatch from @st.cache_resource
+                    diag = RetrievalDiagnostics.model_validate(
+                        diag.model_dump() if hasattr(diag, "model_dump") else diag
+                    )
                 retrieval_diagnostics.append(diag)
             else:
                 docs = store.query(category, query, k=k)

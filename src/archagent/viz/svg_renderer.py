@@ -13,6 +13,8 @@ ROOM_COLORS: dict[RoomType, str] = {
     "foyer": "#EEF4FA",
     "dining": "#F5EFE3",
     "kitchen": "#FCECD9",
+    "pantry": "#FBE5C8",
+    "store": "#ECE7DF",
     "utility": "#F2EDE7",
     "master_bedroom": "#EAE6F7",
     "bedroom": "#EFEBF9",
@@ -168,10 +170,19 @@ def render_blueprint_svg(
                 fill="#15803D",
             )
         )
+    # Fit building outline strictly to THIS floor's rooms (no unrequested auto-terrace box!)
+    if floor_rooms:
+        fx0 = min(r.x for r in floor_rooms)
+        fy0 = min(r.y for r in floor_rooms)
+        fx1 = max(r.x2 for r in floor_rooms)
+        fy1 = max(r.y2 for r in floor_rooms)
+    else:
+        fx0, fy0, fx1, fy1 = env.x, env.y, env.x + env.width, env.y + env.height
+
     dwg.add(
         dwg.rect(
-            (px(env.x), py(env.y + env.height)),
-            (env.width * scale, env.height * scale),
+            (px(fx0), py(fy1)),
+            ((fx1 - fx0) * scale, (fy1 - fy0) * scale),
             fill="#FFFFFF",
             stroke="#334155",
             stroke_width=1.0,
@@ -184,67 +195,184 @@ def render_blueprint_svg(
         ry = py(r.y2)
         rw = r.width * scale
         rh = r.height * scale
-        fill = ROOM_COLORS.get(r.room_type, "#F8FAFC")
+        is_terrace = "terrace" in r.id.lower() or "terrace" in r.name.lower()
+        fill = "#EFECE6" if is_terrace else ROOM_COLORS.get(r.room_type, "#F8FAFC")
         dwg.add(dwg.rect((rx, ry), (rw, rh), fill=fill, stroke="none"))
 
-        # Architectural staircase landings, treads & direction arrow synced identically with 3D model!
+        # Architectural open terrace: stone-tile grid hatching + dashed parapet edge
+        if is_terrace:
+            tile_ft = 2.5
+            gx_t = r.x + tile_ft
+            while gx_t < r.x2 - 0.1:
+                dwg.add(dwg.line((px(gx_t), py(r.y)), (px(gx_t), py(r.y2)), stroke="#CBD5E1", stroke_width=0.75))
+                gx_t += tile_ft
+            gy_t = r.y + tile_ft
+            while gy_t < r.y2 - 0.1:
+                dwg.add(dwg.line((px(r.x), py(gy_t)), (px(r.x2), py(gy_t)), stroke="#CBD5E1", stroke_width=0.75))
+                gy_t += tile_ft
+            dwg.add(
+                dwg.rect(
+                    (rx + 2, ry + 2),
+                    (max(1.0, rw - 4), max(1.0, rh - 4)),
+                    fill="none",
+                    stroke="#64748B",
+                    stroke_width=1.2,
+                    stroke_dasharray="5,3",
+                )
+            )
+
+        # Architectural staircase: dog-leg (U-turn) 2-flight stairs on multi-floor shafts (>= 5.5 ft wide)
+        # so upper flights never block arrival landings, and clean arrival void on top floor!
         if r.room_type == "staircase":
-            along_y = r.height >= r.width
-            span = r.height if along_y else r.width
-            landing_ft = min(2.8, span * 0.24)
-            run_ft = max(2.0, span - 2.0 * landing_ft)
-            steps = max(7, min(12, int(run_ft / 0.85)))
-            st_door = next((d for d in layout.doors if d.room_a == r.id or d.room_b == r.id), None)
-            reverse_dir = False
-            if st_door is not None:
-                d_coord = st_door.y if along_y else st_door.x
-                r_mid = r.cy if along_y else r.cx
-                reverse_dir = d_coord > r_mid
-            if along_y:
-                for si in range(steps + 1):
-                    ty_ft = r.y + landing_ft + (run_ft * si / steps)
-                    dwg.add(dwg.line((px(r.x + 0.15), py(ty_ft)), (px(r.x2 - 0.15), py(ty_ft)), stroke="#64748B", stroke_width=0.9))
-                y_start = r.y2 - landing_ft * 0.6 if reverse_dir else r.y + landing_ft * 0.6
-                y_end = r.y + landing_ft * 0.6 if reverse_dir else r.y2 - landing_ft * 0.6
-                head_dir = 1 if reverse_dir else -1  # SVG y increases downward
-                dwg.add(dwg.line((px(r.cx), py(y_start)), (px(r.cx), py(y_end)), stroke="#0F766E", stroke_width=1.4))
+            is_top_floor = layout.floors > 1 and r.floor >= layout.floors - 1
+            if is_top_floor:
+                # Top floor: NO climbing arrow to nowhere — clean open stairwell void + safety rail + FROM label
                 dwg.add(
-                    dwg.polyline(
-                        [
-                            (px(r.cx) - 4, py(y_end) - head_dir * 6),
-                            (px(r.cx), py(y_end)),
-                            (px(r.cx) + 4, py(y_end) - head_dir * 6),
-                        ],
-                        fill="none",
-                        stroke="#0F766E",
-                        stroke_width=1.4,
+                    dwg.rect(
+                        (px(r.x + 0.25), py(r.y2 - 0.25)),
+                        ((r.width - 0.5) * scale, (r.height - 0.5) * scale),
+                        fill="#F1F5F9",
+                        stroke="#475569",
+                        stroke_width=1.1,
+                        stroke_dasharray="4,3",
+                    )
+                )
+                dwg.add(dwg.line((px(r.x + 0.3), py(r.y + 0.3)), (px(r.x2 - 0.3), py(r.y2 - 0.3)), stroke="#94A3B8", stroke_width=0.9))
+                dwg.add(dwg.line((px(r.x + 0.3), py(r.y2 - 0.3)), (px(r.x2 - 0.3), py(r.y + 0.3)), stroke="#94A3B8", stroke_width=0.9))
+                from_lbl = "FROM G (DN)" if r.floor == 1 else f"FROM {r.floor - 1}F (DN)"
+                dwg.add(
+                    dwg.text(
+                        from_lbl,
+                        insert=(px(r.cx), py(r.cy) - 16),
+                        text_anchor="middle",
+                        font_size="7.5px",
+                        font_weight="700",
+                        fill="#0F766E",
                     )
                 )
             else:
-                for si in range(steps + 1):
-                    tx_ft = r.x + landing_ft + (run_ft * si / steps)
-                    dwg.add(dwg.line((px(tx_ft), py(r.y + 0.15)), (px(tx_ft), py(r.y2 - 0.15)), stroke="#64748B", stroke_width=0.9))
-                x_start = r.x2 - landing_ft * 0.6 if reverse_dir else r.x + landing_ft * 0.6
-                x_end = r.x + landing_ft * 0.6 if reverse_dir else r.x2 - landing_ft * 0.6
-                head_dir = -1 if reverse_dir else 1
-                dwg.add(dwg.line((px(x_start), py(r.cy)), (px(x_end), py(r.cy)), stroke="#0F766E", stroke_width=1.4))
-                dwg.add(
-                    dwg.polyline(
-                        [
-                            (px(x_end) - head_dir * 6, py(r.cy) - 4),
-                            (px(x_end), py(r.cy)),
-                            (px(x_end) - head_dir * 6, py(r.cy) + 4),
-                        ],
-                        fill="none",
-                        stroke="#0F766E",
-                        stroke_width=1.4,
-                    )
+                along_y = r.height >= r.width
+                span = r.height if along_y else r.width
+                cross = r.width if along_y else r.height
+                landing_ft = min(2.8, span * 0.24)
+                run_ft = max(2.0, span - 2.0 * landing_ft)
+                st_door = next(
+                    (d for d in layout.doors if d.floor == r.floor and (d.room_a == r.id or d.room_b == r.id)),
+                    None,
                 )
+                reverse_dir = False
+                if st_door is not None:
+                    d_coord = st_door.y if along_y else st_door.x
+                    r_mid = r.cy if along_y else r.cx
+                    reverse_dir = d_coord > r_mid
+
+                use_dogleg = layout.floors > 1 and cross >= 5.5
+                if use_dogleg:
+                    # Two-flight U-turn (dog-leg): Flight 1 goes UP to mid-landing; Flight 2 returns UP to upper landing!
+                    steps_half = max(5, min(7, int(run_ft / 0.95)))
+                    if along_y:
+                        # Dividing guardrail between Flight 1 and Flight 2
+                        dwg.add(dwg.line((px(r.cx), py(r.y + landing_ft)), (px(r.cx), py(r.y2 - landing_ft)), stroke="#0F172A", stroke_width=1.4))
+                        for si in range(steps_half + 1):
+                            ty_ft = r.y + landing_ft + (run_ft * si / steps_half)
+                            dwg.add(dwg.line((px(r.x + 0.15), py(ty_ft)), (px(r.cx - 0.1), py(ty_ft)), stroke="#64748B", stroke_width=0.9))
+                            dwg.add(dwg.line((px(r.cx + 0.1), py(ty_ft)), (px(r.x2 - 0.15), py(ty_ft)), stroke="#64748B", stroke_width=0.9))
+                        f1_x = px(r.x + r.width * 0.25)
+                        f2_x = px(r.x + r.width * 0.75)
+                        y_lo = r.y + landing_ft * 0.55
+                        y_hi = r.y2 - landing_ft * 0.55
+                        y_a, y_b = (y_hi, y_lo) if reverse_dir else (y_lo, y_hi)
+                        hd1 = 1 if reverse_dir else -1
+                        dwg.add(dwg.line((f1_x, py(y_a)), (f1_x, py(y_b)), stroke="#0F766E", stroke_width=1.3))
+                        dwg.add(dwg.line((f1_x, py(y_b)), (f2_x, py(y_b)), stroke="#0F766E", stroke_width=1.1, stroke_dasharray="3,2"))
+                        dwg.add(dwg.line((f2_x, py(y_b)), (f2_x, py(y_a)), stroke="#0F766E", stroke_width=1.3))
+                        dwg.add(dwg.polyline([(f2_x - 3.5, py(y_a) + hd1 * 5.5), (f2_x, py(y_a)), (f2_x + 3.5, py(y_a) + hd1 * 5.5)], fill="none", stroke="#0F766E", stroke_width=1.3))
+                        dwg.add(dwg.text("UP", insert=(f1_x, py((y_a + y_b) / 2.0)), text_anchor="middle", font_size="6.8px", font_weight="700", fill="#0F766E"))
+                    else:
+                        dwg.add(dwg.line((px(r.x + landing_ft), py(r.cy)), (px(r.x2 - landing_ft), py(r.cy)), stroke="#0F172A", stroke_width=1.4))
+                        for si in range(steps_half + 1):
+                            tx_ft = r.x + landing_ft + (run_ft * si / steps_half)
+                            dwg.add(dwg.line((px(tx_ft), py(r.y + 0.15)), (px(tx_ft), py(r.cy - 0.1)), stroke="#64748B", stroke_width=0.9))
+                            dwg.add(dwg.line((px(tx_ft), py(r.cy + 0.1)), (px(tx_ft), py(r.y2 - 0.15)), stroke="#64748B", stroke_width=0.9))
+                        f1_y = py(r.y + r.height * 0.25)
+                        f2_y = py(r.y + r.height * 0.75)
+                        x_lo = r.x + landing_ft * 0.55
+                        x_hi = r.x2 - landing_ft * 0.55
+                        x_a, x_b = (x_hi, x_lo) if reverse_dir else (x_lo, x_hi)
+                        hd1 = -1 if reverse_dir else 1
+                        dwg.add(dwg.line((px(x_a), f1_y), (px(x_b), f1_y), stroke="#0F766E", stroke_width=1.3))
+                        dwg.add(dwg.line((px(x_b), f1_y), (px(x_b), f2_y), stroke="#0F766E", stroke_width=1.1, stroke_dasharray="3,2"))
+                        dwg.add(dwg.line((px(x_b), f2_y), (px(x_a), f2_y), stroke="#0F766E", stroke_width=1.3))
+                        dwg.add(dwg.polyline([(px(x_a) + hd1 * 5.5, f2_y - 3.5), (px(x_a), f2_y), (px(x_a) + hd1 * 5.5, f2_y + 3.5)], fill="none", stroke="#0F766E", stroke_width=1.3))
+                else:
+                    steps = max(7, min(12, int(run_ft / 0.85)))
+                    if along_y:
+                        for si in range(steps + 1):
+                            ty_ft = r.y + landing_ft + (run_ft * si / steps)
+                            dwg.add(dwg.line((px(r.x + 0.15), py(ty_ft)), (px(r.x2 - 0.15), py(ty_ft)), stroke="#64748B", stroke_width=0.9))
+                        y_start = r.y2 - landing_ft * 0.6 if reverse_dir else r.y + landing_ft * 0.6
+                        y_end = r.y + landing_ft * 0.6 if reverse_dir else r.y2 - landing_ft * 0.6
+                        head_dir = 1 if reverse_dir else -1  # SVG y increases downward
+                        dwg.add(dwg.line((px(r.cx), py(y_start)), (px(r.cx), py(y_end)), stroke="#0F766E", stroke_width=1.4))
+                        dwg.add(
+                            dwg.polyline(
+                                [
+                                    (px(r.cx) - 4, py(y_end) - head_dir * 6),
+                                    (px(r.cx), py(y_end)),
+                                    (px(r.cx) + 4, py(y_end) - head_dir * 6),
+                                ],
+                                fill="none",
+                                stroke="#0F766E",
+                                stroke_width=1.4,
+                            )
+                        )
+                    else:
+                        for si in range(steps + 1):
+                            tx_ft = r.x + landing_ft + (run_ft * si / steps)
+                            dwg.add(dwg.line((px(tx_ft), py(r.y + 0.15)), (px(tx_ft), py(r.y2 - 0.15)), stroke="#64748B", stroke_width=0.9))
+                        x_start = r.x2 - landing_ft * 0.6 if reverse_dir else r.x + landing_ft * 0.6
+                        x_end = r.x + landing_ft * 0.6 if reverse_dir else r.x2 - landing_ft * 0.6
+                        head_dir = -1 if reverse_dir else 1
+                        dwg.add(dwg.line((px(x_start), py(r.cy)), (px(x_end), py(r.cy)), stroke="#0F766E", stroke_width=1.4))
+                        dwg.add(
+                            dwg.polyline(
+                                [
+                                    (px(x_end) - head_dir * 6, py(r.cy) - 4),
+                                    (px(x_end), py(r.cy)),
+                                    (px(x_end) - head_dir * 6, py(r.cy) + 4),
+                                ],
+                                fill="none",
+                                stroke="#0F766E",
+                                stroke_width=1.4,
+                            )
+                        )
 
         # Courtyard hatch lines
         if r.room_type == "courtyard":
             dwg.add(dwg.line((rx + 4, ry + 4), (rx + rw - 4, ry + rh - 4), stroke="#86EFAC", stroke_width=1.0, stroke_dasharray="4,3"))
             dwg.add(dwg.line((rx + rw - 4, ry + 4), (rx + 4, ry + rh - 4), stroke="#86EFAC", stroke_width=1.0, stroke_dasharray="4,3"))
+
+        # Car Parking bay markings (dashed vehicle stall + entry arrow pointing in from the road!)
+        if r.room_type == "parking" and rw >= 70 and rh >= 80:
+            bay_w = min(rw - 24, 6.8 * scale)
+            bay_h = min(rh - 26, 13.5 * scale)
+            bx = rx + (rw - bay_w) / 2.0
+            by = ry + (rh - bay_h) / 2.0
+            dwg.add(
+                dwg.rect(
+                    (bx, by),
+                    (bay_w, bay_h),
+                    rx=8,
+                    fill="#F8FAFC",
+                    fill_opacity="0.55",
+                    stroke="#64748B",
+                    stroke_width=1.1,
+                    stroke_dasharray="6,4",
+                )
+            )
+            # Subtle windshield & rear-window lines indicating a parked car facing inward
+            dwg.add(dwg.line((bx + 8, by + bay_h * 0.25), (bx + bay_w - 8, by + bay_h * 0.25), stroke="#94A3B8", stroke_width=0.9))
+            dwg.add(dwg.line((bx + 8, by + bay_h * 0.78), (bx + bay_w - 8, by + bay_h * 0.78), stroke="#94A3B8", stroke_width=0.9))
 
         # Adaptive text sizing (rotate tall narrow hallway labels vertically so they stay clean)
         min_px = min(rw, rh)
@@ -255,7 +383,7 @@ def render_blueprint_svg(
         txt_transform = f"rotate(-90 {cx_px:.1f} {cy_px:.1f})" if is_tall_hall else None
         extra = {"transform": txt_transform} if txt_transform else {}
 
-        label_text = r.name if len(r.name) <= 18 else r.name[:16] + "…"
+        label_text = "OPEN TERRACE" if is_terrace else (r.name if len(r.name) <= 18 else r.name[:16] + "…")
         dwg.add(
             dwg.text(
                 label_text,
@@ -290,8 +418,52 @@ def render_blueprint_svg(
                 )
             )
 
-    # Walls (interior first, exterior thicker on top)
+    # Walls (interior first, exterior thicker on top; terrace-only exterior walls as dashed parapet)
+    terrace_rects = [
+        (r.x, r.y, r.x2, r.y2)
+        for r in layout.rooms
+        if "terrace" in r.id.lower() or "terrace" in r.name.lower()
+    ]
+    enclosed_rects = [
+        (r.x, r.y, r.x2, r.y2)
+        for r in layout.rooms
+        if not ("terrace" in r.id.lower() or "terrace" in r.name.lower())
+    ]
+
+    def _touches_rect(mx: float, my: float, rects: list[tuple[float, float, float, float]]) -> bool:
+        return any(x0 - 0.15 <= mx <= x1 + 0.15 and y0 - 0.15 <= my <= y1 + 0.15 for x0, y0, x1, y1 in rects)
+
     for w in sorted(layout.walls, key=lambda seg: seg.is_exterior):
+        is_horiz_w = abs(w.y1 - w.y2) < 1e-3
+        # Split exterior walls into terrace-only parapet sub-segments vs enclosed solid segments
+        if w.is_exterior and terrace_rects:
+            s_min = min(w.x1, w.x2) if is_horiz_w else min(w.y1, w.y2)
+            s_max = max(w.x1, w.x2) if is_horiz_w else max(w.y1, w.y2)
+            fixed_c = w.y1 if is_horiz_w else w.x1
+            cuts = {s_min, s_max}
+            for x0, y0, x1, y1 in terrace_rects + enclosed_rects:
+                lo, hi = (x0, x1) if is_horiz_w else (y0, y1)
+                if s_min < lo < s_max:
+                    cuts.add(lo)
+                if s_min < hi < s_max:
+                    cuts.add(hi)
+            pts = sorted(cuts)
+            for ia in range(len(pts) - 1):
+                a, b_seg = pts[ia], pts[ia + 1]
+                if b_seg - a < 0.05:
+                    continue
+                mid_s = (a + b_seg) / 2.0
+                mx, my = (mid_s, fixed_c) if is_horiz_w else (fixed_c, mid_s)
+                is_parapet = _touches_rect(mx, my, terrace_rects) and not _touches_rect(mx, my, enclosed_rects)
+                p1 = (px(a), py(fixed_c)) if is_horiz_w else (px(fixed_c), py(a))
+                p2 = (px(b_seg), py(fixed_c)) if is_horiz_w else (px(fixed_c), py(b_seg))
+                if is_parapet:
+                    dwg.add(dwg.line(p1, p2, stroke="#64748B", stroke_width=3.0, stroke_dasharray="6,3", stroke_linecap="square"))
+                else:
+                    stroke_px = max(2.2, w.thickness_ft * scale * 0.72)
+                    dwg.add(dwg.line(p1, p2, stroke="#0F172A", stroke_width=stroke_px, stroke_linecap="square"))
+            continue
+
         stroke_px = max(2.2, w.thickness_ft * scale * 0.72)
         dwg.add(
             dwg.line(
@@ -312,12 +484,38 @@ def render_blueprint_svg(
         color = "#B45309" if d.is_main_entrance else "#0369A1"
 
         if is_arch:
+            is_garage_gate = d.room_b is None and not d.is_main_entrance
             if d.orientation == "horizontal":
-                dwg.add(dwg.line((dx - half, dy), (dx + half, dy), stroke="#FFFFFF", stroke_width=8.5))
-                dwg.add(dwg.line((dx - half, dy), (dx + half, dy), stroke="#64748B", stroke_width=1.3, stroke_dasharray="5,4"))
+                dwg.add(dwg.line((dx - half, dy), (dx + half, dy), stroke="#FFFFFF", stroke_width=10.5 if is_garage_gate else 8.5))
+                dwg.add(
+                    dwg.line(
+                        (dx - half, dy),
+                        (dx + half, dy),
+                        stroke="#475569" if is_garage_gate else "#64748B",
+                        stroke_width=2.0 if is_garage_gate else 1.3,
+                        stroke_dasharray="6,4" if is_garage_gate else "5,4",
+                    )
+                )
+                if is_garage_gate:
+                    # Crisp jamb ticks + CAR ENTRY label outside toward the road
+                    dwg.add(dwg.line((dx - half, dy - 4), (dx - half, dy + 4), stroke="#0F172A", stroke_width=2.4))
+                    dwg.add(dwg.line((dx + half, dy - 4), (dx + half, dy + 4), stroke="#0F172A", stroke_width=2.4))
+                    dwg.add(dwg.text("CAR ENTRY / DRIVEWAY", insert=(dx, dy + 17), text_anchor="middle", font_size="8.0px", font_weight="700", fill="#334155"))
             else:
-                dwg.add(dwg.line((dx, dy - half), (dx, dy + half), stroke="#FFFFFF", stroke_width=8.5))
-                dwg.add(dwg.line((dx, dy - half), (dx, dy + half), stroke="#64748B", stroke_width=1.3, stroke_dasharray="5,4"))
+                dwg.add(dwg.line((dx, dy - half), (dx, dy + half), stroke="#FFFFFF", stroke_width=10.5 if is_garage_gate else 8.5))
+                dwg.add(
+                    dwg.line(
+                        (dx, dy - half),
+                        (dx, dy + half),
+                        stroke="#475569" if is_garage_gate else "#64748B",
+                        stroke_width=2.0 if is_garage_gate else 1.3,
+                        stroke_dasharray="6,4" if is_garage_gate else "5,4",
+                    )
+                )
+                if is_garage_gate:
+                    dwg.add(dwg.line((dx - 4, dy - half), (dx + 4, dy - half), stroke="#0F172A", stroke_width=2.4))
+                    dwg.add(dwg.line((dx - 4, dy + half), (dx + 4, dy + half), stroke="#0F172A", stroke_width=2.4))
+                    dwg.add(dwg.text("CAR ENTRY", insert=(dx, dy), text_anchor="middle", font_size="7.5px", font_weight="700", fill="#334155", transform=f"rotate(-90 {dx:.1f} {dy:.1f}) translate(0 -12)"))
             continue
 
         s = 1 if d.swing_sign >= 0 else -1

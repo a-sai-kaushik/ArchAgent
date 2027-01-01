@@ -534,6 +534,14 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
   const DOOR_H = Math.min(7.0, H_WALL - 1.0);
   const floorY = 0.29;
   const tol = 0.12;
+  const isTerraceRoom = (rm) => {{
+    const nm = (rm.name || "").toLowerCase();
+    const id = (rm.id || "").toLowerCase();
+    return nm.includes("terrace") || id.includes("terrace");
+  }};
+  const PARAPET_H = Math.min(3.2, H_WALL - 0.5);
+  const floorParapetMats = {{}};
+  const floorCopingMats = {{}};
   const allWallMaterials = [];
 
   for (let f = 0; f < totalStories; f++) {{
@@ -550,6 +558,8 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
     floorIntMats[f] = new THREE.MeshStandardMaterial({{ color: 0xcbd5e1, roughness: 0.78, clippingPlanes: [cp] }});
     floorCapMats[f] = new THREE.MeshStandardMaterial({{ color: 0x334155, roughness: 0.55, clippingPlanes: [cp] }});
     floorDoorMats[f] = new THREE.MeshStandardMaterial({{ color: 0x92400e, roughness: 0.55, clippingPlanes: [cp] }});
+    floorParapetMats[f] = new THREE.MeshStandardMaterial({{ color: 0xd6d3d1, roughness: 0.78, clippingPlanes: [cp] }});
+    floorCopingMats[f] = new THREE.MeshStandardMaterial({{ color: 0x64748b, metalness: 0.35, roughness: 0.45, clippingPlanes: [cp] }});
     floorGlassMats[f] = new THREE.MeshStandardMaterial({{
       color: 0x38bdf8,
       transparent: true,
@@ -558,7 +568,7 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
       metalness: 0.2,
       clippingPlanes: [cp],
     }});
-    allWallMaterials.push(floorWallMats[f], floorIntMats[f], floorCapMats[f], floorDoorMats[f]);
+    allWallMaterials.push(floorWallMats[f], floorIntMats[f], floorCapMats[f], floorDoorMats[f], floorParapetMats[f], floorCopingMats[f]);
   }}
   const slabMat = new THREE.MeshStandardMaterial({{ color: 0x9ca3af, roughness: 0.85 }});
   const stairMat = new THREE.MeshStandardMaterial({{ color: 0xc48b52, roughness: 0.62 }});
@@ -594,6 +604,8 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
         const stepRun = runTotal / steps;
 
         // Detect which end of the stairwell has the floor's door/open_arch so the LOW landing always sits at the door!
+        const cross = alongY ? r.width : r.height;
+        const useDogleg = totalStories > 1 && cross >= 5.5;
         let reverseDir = false;
         const stDoor = DATA.doors.find((d) => (d.floor || 0) === fIdx && (d.room_a === r.id || d.room_b === r.id));
         if (stDoor) {{
@@ -601,97 +613,205 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
           const rMid = alongY ? (r.y + r.height / 2) : (r.x + r.width / 2);
           reverseDir = dCoord > rMid;
         }}
-
-        // 1. Flat open entry landing (height = 0, NEVER blocks doorway!) + top arrival landing slab
-        const startPos = reverseDir ? (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2) : (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2);
-        const endPos = reverseDir ? (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2) : (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2);
-        if (alongY) {{
-          const [lx, lz] = to3(r.x + r.width / 2, startPos);
-          const botLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.22, landingFt), landingMat);
-          botLand.position.set(lx, fBaseY + 0.24, lz);
-          botLand.receiveShadow = true;
-          fGroup.add(botLand);
-
-          const [tx, tz] = to3(r.x + r.width / 2, endPos);
-          const topLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.3, landingFt), landingMat);
-          topLand.position.set(tx, fBaseY + storyStride - 0.15, tz);
-          topLand.castShadow = true;
-          topLand.receiveShadow = true;
-          fGroup.add(topLand);
-        }} else {{
-          const [lx, lz] = to3(startPos, r.y + r.height / 2);
-          const botLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.22, r.height - 0.1), landingMat);
-          botLand.position.set(lx, fBaseY + 0.24, lz);
-          botLand.receiveShadow = true;
-          fGroup.add(botLand);
-
-          const [tx, tz] = to3(endPos, r.y + r.height / 2);
-          const topLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.3, r.height - 0.1), landingMat);
-          topLand.position.set(tx, fBaseY + storyStride - 0.15, tz);
-          topLand.castShadow = true;
-          topLand.receiveShadow = true;
-          fGroup.add(topLand);
-        }}
-
-        // 2. Crisp warm-oak treads + bright white vertical risers + edge outlines (unmistakable from any angle!)
         const dirSign = reverseDir ? -1 : 1;
-        for (let s = 0; s < steps; s++) {{
-          const yStep = fBaseY + 0.22 + (s + 1) * rise;
-          const distFromStart = landingFt + (s + 0.5) * stepRun;
-          const coord2d = reverseDir
-            ? ((alongY ? ry2 : rx2) - distFromStart)
-            : ((alongY ? r.y : r.x) + distFromStart);
-          const riserCoord2d = coord2d - dirSign * (stepRun * 0.45);
+
+        if (useDogleg) {{
+          // Two-flight U-turn (dog-leg) staircase: Flight 1 climbs to mid-landing at far end;
+          // Flight 2 returns UP to arrival landing beside entry — NEVER blocks next floor's entry!
+          const halfW = Math.max(1.8, (cross - 0.55) / 2);
+          const stepsHalf = 6;
+          const midRise = storyStride / 2;
+          const stepRise = midRise / (stepsHalf + 1);
+          const stepRunH = runTotal / stepsHalf;
+          const entryPos = reverseDir ? (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2) : (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2);
+          const midPos = reverseDir ? (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2) : (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2);
+
           if (alongY) {{
-            const [sx, sz] = to3(r.x + r.width / 2, coord2d);
-            const tGeo = new THREE.BoxGeometry(stairWidth, 0.24, stepRun * 1.02);
-            const tread = new THREE.Mesh(tGeo, s % 2 === 0 ? stairMat : treadTopMat);
-            tread.position.set(sx, yStep, sz);
-            tread.castShadow = true;
-            tread.receiveShadow = true;
-            fGroup.add(tread);
-            const tEdge = new THREE.LineSegments(new THREE.EdgesGeometry(tGeo), treadEdgeMat);
-            tEdge.position.copy(tread.position);
-            fGroup.add(tEdge);
+            const [ex, ez] = to3(r.x + r.width / 2, entryPos);
+            const botLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.22, landingFt), landingMat);
+            botLand.position.set(ex, fBaseY + 0.24, ez);
+            fGroup.add(botLand);
 
-            const [, rzRiser] = to3(r.x + r.width / 2, riserCoord2d);
-            const riser = new THREE.Mesh(new THREE.BoxGeometry(stairWidth - 0.04, rise, 0.12), riserMat);
-            riser.position.set(sx, yStep - rise / 2, rzRiser);
-            riser.receiveShadow = true;
-            fGroup.add(riser);
+            const [mx, mz] = to3(r.x + r.width / 2, midPos);
+            const midLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.26, landingFt), landingMat);
+            midLand.position.set(mx, fBaseY + midRise, mz);
+            midLand.castShadow = true;
+            midLand.receiveShadow = true;
+            fGroup.add(midLand);
+
+            const [ax, az] = to3(r.x + r.width * 0.75, entryPos);
+            const topLand = new THREE.Mesh(new THREE.BoxGeometry(halfW + 0.15, 0.28, landingFt), landingMat);
+            topLand.position.set(ax, fBaseY + storyStride - 0.14, az);
+            topLand.receiveShadow = true;
+            fGroup.add(topLand);
+
+            // Flight 1 (low -> mid) along x + 0.25*width; Flight 2 (mid -> top) along x + 0.75*width
+            for (let s = 0; s < stepsHalf; s++) {{
+              const d1 = landingFt + (s + 0.5) * stepRunH;
+              const c1 = reverseDir ? (ry2 - d1) : (r.y + d1);
+              const [sx1, sz1] = to3(r.x + r.width * 0.25, c1);
+              const y1 = fBaseY + 0.22 + (s + 1) * stepRise;
+              const tg1 = new THREE.BoxGeometry(halfW, 0.22, stepRunH * 1.02);
+              const tr1 = new THREE.Mesh(tg1, s % 2 === 0 ? stairMat : treadTopMat);
+              tr1.position.set(sx1, y1, sz1);
+              tr1.castShadow = true;
+              fGroup.add(tr1);
+              const te1 = new THREE.LineSegments(new THREE.EdgesGeometry(tg1), treadEdgeMat);
+              te1.position.copy(tr1.position);
+              fGroup.add(te1);
+
+              const c2 = reverseDir ? (r.y + d1) : (ry2 - d1);
+              const [sx2, sz2] = to3(r.x + r.width * 0.75, c2);
+              const y2 = fBaseY + midRise + (s + 1) * stepRise;
+              const tr2 = new THREE.Mesh(tg1, s % 2 === 0 ? stairMat : treadTopMat);
+              tr2.position.set(sx2, y2, sz2);
+              tr2.castShadow = true;
+              fGroup.add(tr2);
+              const te2 = new THREE.LineSegments(new THREE.EdgesGeometry(tg1), treadEdgeMat);
+              te2.position.copy(tr2.position);
+              fGroup.add(te2);
+            }}
+            // Sleek modern steel center divider rail (not a heavy dark wall)
+            const [dvx, dvz] = to3(r.x + r.width / 2, r.y + r.height / 2);
+            const divMat = new THREE.MeshStandardMaterial({{ color: 0x64748b, roughness: 0.4, metalness: 0.5 }});
+            const div = new THREE.Mesh(new THREE.BoxGeometry(0.12, storyStride * 0.46, runTotal), divMat);
+            div.position.set(dvx, fBaseY + midRise * 0.85, dvz);
+            fGroup.add(div);
           }} else {{
-            const [sx, sz] = to3(coord2d, r.y + r.height / 2);
-            const tGeo = new THREE.BoxGeometry(stepRun * 1.02, 0.24, stairWidth);
-            const tread = new THREE.Mesh(tGeo, s % 2 === 0 ? stairMat : treadTopMat);
-            tread.position.set(sx, yStep, sz);
-            tread.castShadow = true;
-            tread.receiveShadow = true;
-            fGroup.add(tread);
-            const tEdge = new THREE.LineSegments(new THREE.EdgesGeometry(tGeo), treadEdgeMat);
-            tEdge.position.copy(tread.position);
-            fGroup.add(tEdge);
+            const [ex, ez] = to3(entryPos, r.y + r.height / 2);
+            const botLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.22, r.height - 0.1), landingMat);
+            botLand.position.set(ex, fBaseY + 0.24, ez);
+            fGroup.add(botLand);
 
-            const [rxRiser] = to3(riserCoord2d, r.y + r.height / 2);
-            const riser = new THREE.Mesh(new THREE.BoxGeometry(0.12, rise, stairWidth - 0.04), riserMat);
-            riser.position.set(rxRiser, yStep - rise / 2, sz);
-            riser.receiveShadow = true;
-            fGroup.add(riser);
+            const [mx, mz] = to3(midPos, r.y + r.height / 2);
+            const midLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.26, r.height - 0.1), landingMat);
+            midLand.position.set(mx, fBaseY + midRise, mz);
+            midLand.castShadow = true;
+            fGroup.add(midLand);
+
+            const [ax, az] = to3(entryPos, r.y + r.height * 0.75);
+            const topLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.28, halfW + 0.15), landingMat);
+            topLand.position.set(ax, fBaseY + storyStride - 0.14, az);
+            fGroup.add(topLand);
+
+            for (let s = 0; s < stepsHalf; s++) {{
+              const d1 = landingFt + (s + 0.5) * stepRunH;
+              const c1 = reverseDir ? (rx2 - d1) : (r.x + d1);
+              const [sx1, sz1] = to3(c1, r.y + r.height * 0.25);
+              const y1 = fBaseY + 0.22 + (s + 1) * stepRise;
+              const tg1 = new THREE.BoxGeometry(stepRunH * 1.02, 0.22, halfW);
+              const tr1 = new THREE.Mesh(tg1, s % 2 === 0 ? stairMat : treadTopMat);
+              tr1.position.set(sx1, y1, sz1);
+              fGroup.add(tr1);
+              const te1 = new THREE.LineSegments(new THREE.EdgesGeometry(tg1), treadEdgeMat);
+              te1.position.copy(tr1.position);
+              fGroup.add(te1);
+
+              const c2 = reverseDir ? (r.x + d1) : (rx2 - d1);
+              const [sx2, sz2] = to3(c2, r.y + r.height * 0.75);
+              const y2 = fBaseY + midRise + (s + 1) * stepRise;
+              const tr2 = new THREE.Mesh(tg1, s % 2 === 0 ? stairMat : treadTopMat);
+              tr2.position.set(sx2, y2, sz2);
+              fGroup.add(tr2);
+              const te2 = new THREE.LineSegments(new THREE.EdgesGeometry(tg1), treadEdgeMat);
+              te2.position.copy(tr2.position);
+              fGroup.add(te2);
+            }}
           }}
+          const stairLight = new THREE.PointLight(0xfff4df, 0.55, 22);
+          stairLight.position.set(rx, fBaseY + storyStride * 0.72, rz);
+          fGroup.add(stairLight);
+        }} else {{
+          // 1. Flat open entry landing (height = 0, NEVER blocks doorway!) + top arrival landing slab
+          const startPos = reverseDir ? (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2) : (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2);
+          const endPos = reverseDir ? (alongY ? r.y + landingFt / 2 : r.x + landingFt / 2) : (alongY ? ry2 - landingFt / 2 : rx2 - landingFt / 2);
+          if (alongY) {{
+            const [lx, lz] = to3(r.x + r.width / 2, startPos);
+            const botLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.22, landingFt), landingMat);
+            botLand.position.set(lx, fBaseY + 0.24, lz);
+            botLand.receiveShadow = true;
+            fGroup.add(botLand);
+
+            const [tx, tz] = to3(r.x + r.width / 2, endPos);
+            const topLand = new THREE.Mesh(new THREE.BoxGeometry(r.width - 0.1, 0.3, landingFt), landingMat);
+            topLand.position.set(tx, fBaseY + storyStride - 0.15, tz);
+            topLand.castShadow = true;
+            topLand.receiveShadow = true;
+            fGroup.add(topLand);
+          }} else {{
+            const [lx, lz] = to3(startPos, r.y + r.height / 2);
+            const botLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.22, r.height - 0.1), landingMat);
+            botLand.position.set(lx, fBaseY + 0.24, lz);
+            botLand.receiveShadow = true;
+            fGroup.add(botLand);
+
+            const [tx, tz] = to3(endPos, r.y + r.height / 2);
+            const topLand = new THREE.Mesh(new THREE.BoxGeometry(landingFt, 0.3, r.height - 0.1), landingMat);
+            topLand.position.set(tx, fBaseY + storyStride - 0.15, tz);
+            topLand.castShadow = true;
+            topLand.receiveShadow = true;
+            fGroup.add(topLand);
+          }}
+
+          // 2. Crisp warm-oak treads + bright white vertical risers + edge outlines (unmistakable from any angle!)
+          for (let s = 0; s < steps; s++) {{
+            const yStep = fBaseY + 0.22 + (s + 1) * rise;
+            const distFromStart = landingFt + (s + 0.5) * stepRun;
+            const coord2d = reverseDir
+              ? ((alongY ? ry2 : rx2) - distFromStart)
+              : ((alongY ? r.y : r.x) + distFromStart);
+            const riserCoord2d = coord2d - dirSign * (stepRun * 0.45);
+            if (alongY) {{
+              const [sx, sz] = to3(r.x + r.width / 2, coord2d);
+              const tGeo = new THREE.BoxGeometry(stairWidth, 0.24, stepRun * 1.02);
+              const tread = new THREE.Mesh(tGeo, s % 2 === 0 ? stairMat : treadTopMat);
+              tread.position.set(sx, yStep, sz);
+              tread.castShadow = true;
+              tread.receiveShadow = true;
+              fGroup.add(tread);
+              const tEdge = new THREE.LineSegments(new THREE.EdgesGeometry(tGeo), treadEdgeMat);
+              tEdge.position.copy(tread.position);
+              fGroup.add(tEdge);
+
+              const [, rzRiser] = to3(r.x + r.width / 2, riserCoord2d);
+              const riser = new THREE.Mesh(new THREE.BoxGeometry(stairWidth - 0.04, rise, 0.12), riserMat);
+              riser.position.set(sx, yStep - rise / 2, rzRiser);
+              riser.receiveShadow = true;
+              fGroup.add(riser);
+            }} else {{
+              const [sx, sz] = to3(coord2d, r.y + r.height / 2);
+              const tGeo = new THREE.BoxGeometry(stepRun * 1.02, 0.24, stairWidth);
+              const tread = new THREE.Mesh(tGeo, s % 2 === 0 ? stairMat : treadTopMat);
+              tread.position.set(sx, yStep, sz);
+              tread.castShadow = true;
+              tread.receiveShadow = true;
+              fGroup.add(tread);
+              const tEdge = new THREE.LineSegments(new THREE.EdgesGeometry(tGeo), treadEdgeMat);
+              tEdge.position.copy(tread.position);
+              fGroup.add(tEdge);
+
+              const [rxRiser] = to3(riserCoord2d, r.y + r.height / 2);
+              const riser = new THREE.Mesh(new THREE.BoxGeometry(0.12, rise, stairWidth - 0.04), riserMat);
+              riser.position.set(rxRiser, yStep - rise / 2, sz);
+              riser.receiveShadow = true;
+              fGroup.add(riser);
+            }}
+          }}
+
+          // 3. Diagonal central stringer spine + soft interior stairwell light so treads pop in shadow!
+          const strLen = Math.hypot(runTotal, storyStride - rise);
+          const slope = Math.atan2(storyStride - rise, runTotal) * dirSign;
+          const stringer = new THREE.Mesh(new THREE.BoxGeometry(alongY ? 0.3 : strLen, 0.45, alongY ? strLen : 0.3), railMat);
+          stringer.position.set(rx, fBaseY + storyStride / 2 - 0.25, rz);
+          if (alongY) stringer.rotation.x = slope;
+          else stringer.rotation.z = -slope;
+          stringer.castShadow = true;
+          fGroup.add(stringer);
+
+          const stairLight = new THREE.PointLight(0xfff4df, 0.55, 22);
+          stairLight.position.set(rx, fBaseY + storyStride * 0.72, rz);
+          fGroup.add(stairLight);
         }}
-
-        // 3. Diagonal central stringer spine + soft interior stairwell light so treads pop in shadow!
-        const strLen = Math.hypot(runTotal, storyStride - rise);
-        const slope = Math.atan2(storyStride - rise, runTotal) * dirSign;
-        const stringer = new THREE.Mesh(new THREE.BoxGeometry(alongY ? 0.3 : strLen, 0.45, alongY ? strLen : 0.3), railMat);
-        stringer.position.set(rx, fBaseY + storyStride / 2 - 0.25, rz);
-        if (alongY) stringer.rotation.x = slope;
-        else stringer.rotation.z = -slope;
-        stringer.castShadow = true;
-        fGroup.add(stringer);
-
-        const stairLight = new THREE.PointLight(0xfff4df, 0.55, 22);
-        stairLight.position.set(rx, fBaseY + storyStride * 0.72, rz);
-        fGroup.add(stairLight);
       }} else {{
         // Top floor: NO stairs climbing into the sky — sleek glass/steel safety guard around open stairwell void!
         const barH = 2.8;
@@ -716,6 +836,33 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
           cap.position.set(gmX, fBaseY + 0.22 + barH, gmZ);
           fGroup.add(cap);
         }});
+      }}
+    }} else if (isTerraceRoom(r)) {{
+      // Outdoor Open Terrace: warm paved stone deck + crisp tile grid lines!
+      const deck = new THREE.Mesh(
+        new THREE.BoxGeometry(r.width - 0.04, 0.18, r.height - 0.04),
+        new THREE.MeshStandardMaterial({{ color: 0xd6cfc2, roughness: 0.85 }})
+      );
+      deck.position.set(rx, fBaseY + 0.24, rz);
+      deck.receiveShadow = true;
+      fGroup.add(deck);
+      const gridPts = [];
+      const tStep = 2.5;
+      const yGrid = fBaseY + 0.34;
+      for (let gx = r.x + tStep; gx < r.x + r.width - 0.1; gx += tStep) {{
+        const [xA, zA] = to3(gx, r.y);
+        const [xB, zB] = to3(gx, r.y + r.height);
+        gridPts.push(xA, yGrid, zA, xB, yGrid, zB);
+      }}
+      for (let gy = r.y + tStep; gy < r.y + r.height - 0.1; gy += tStep) {{
+        const [xA, zA] = to3(r.x, gy);
+        const [xB, zB] = to3(r.x + r.width, gy);
+        gridPts.push(xA, yGrid, zA, xB, yGrid, zB);
+      }}
+      if (gridPts.length) {{
+        const gGeo = new THREE.BufferGeometry();
+        gGeo.setAttribute("position", new THREE.Float32BufferAttribute(gridPts, 3));
+        fGroup.add(new THREE.LineSegments(gGeo, new THREE.LineBasicMaterial({{ color: 0xb0a698 }})));
       }}
     }} else {{
       const tile = new THREE.Mesh(
@@ -750,11 +897,18 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
     fLabelGroup.add(sp);
   }});
 
-  // Upper floor slabs with rectangular stairwell cutout
+  // Upper floor slabs fitted STRICTLY to each floor's actual placed rooms (zero phantom slab over garden!)
+  // with clean rectangular stairwell cutout so you can climb and look straight through G <-> 1F <-> 2F!
   if (totalStories > 1) {{
-    const env = DATA.buildable;
     const st = DATA.staircaseFootprint;
     for (let f = 1; f < totalStories; f++) {{
+      const fRooms = DATA.rooms.filter((rm) => (rm.floor || 0) === f);
+      if (!fRooms.length) continue;
+      const fx0 = Math.min(...fRooms.map((rm) => rm.x));
+      const fy0 = Math.min(...fRooms.map((rm) => rm.y));
+      const fx1 = Math.max(...fRooms.map((rm) => rm.x + rm.width));
+      const fy1 = Math.max(...fRooms.map((rm) => rm.y + rm.height));
+      const env = {{ x: fx0, y: fy0, width: fx1 - fx0, height: fy1 - fy0 }};
       const sy = f * storyStride - 0.12;
       const fg = floorGroups[f];
       const addSlabRect = (x0, y0, w, h) => {{
@@ -767,10 +921,19 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
         fg.add(slab);
       }};
       if (st) {{
-        addSlabRect(env.x, env.y, st.x - env.x, env.height);
-        addSlabRect(st.x + st.width, env.y, (env.x + env.width) - (st.x + st.width), env.height);
-        addSlabRect(st.x, env.y, st.width, st.y - env.y);
-        addSlabRect(st.x, st.y + st.height, st.width, (env.y + env.height) - (st.y + st.height));
+        // Clamp stairwell cutout cleanly inside this floor's actual bounding box
+        const hx0 = Math.max(env.x, st.x);
+        const hy0 = Math.max(env.y, st.y);
+        const hx1 = Math.min(env.x + env.width, st.x + st.width);
+        const hy1 = Math.min(env.y + env.height, st.y + st.height);
+        if (hx1 > hx0 + 0.1 && hy1 > hy0 + 0.1) {{
+          addSlabRect(env.x, env.y, hx0 - env.x, env.height);
+          addSlabRect(hx1, env.y, (env.x + env.width) - hx1, env.height);
+          addSlabRect(hx0, env.y, hx1 - hx0, hy0 - env.y);
+          addSlabRect(hx0, hy1, hx1 - hx0, (env.y + env.height) - hy1);
+        }} else {{
+          addSlabRect(env.x, env.y, env.width, env.height);
+        }}
       }} else {{
         addSlabRect(env.x, env.y, env.width, env.height);
       }}
@@ -792,12 +955,18 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
   }};
 
   // Build each wall segment sliced cleanly by doors & windows on its own floor!
+  // Exterior walls bordering ONLY an Open Terrace render as low 3.2 ft parapet walls + coping rail (no windows).
+  const ptInRoomList = (mx, my, list) =>
+    list.some((rm) => mx >= rm.x - 0.15 && mx <= rm.x + rm.width + 0.15 && my >= rm.y - 0.15 && my <= rm.y + rm.height + 0.15);
+
   DATA.walls.forEach((w) => {{
     const wf = w.floor || 0;
     const wfBaseY = floorY + wf * storyStride;
     const targetWallGroup = floorGroups[wf] || wallGroup;
     const isHoriz = Math.abs(w.y1 - w.y2) < 1e-3;
     const mat = w.is_exterior ? (floorWallMats[wf] || floorWallMats[0]) : (floorIntMats[wf] || floorIntMats[0]);
+    const parapetMat = floorParapetMats[wf] || floorParapetMats[0];
+    const copingMat = floorCopingMats[wf] || floorCopingMats[0];
     const doorFrameMat = floorDoorMats[wf] || floorDoorMats[0];
     const wfGlassMat = floorGlassMats[wf] || floorGlassMats[0];
     const thick = w.thickness_ft;
@@ -805,74 +974,135 @@ def render_threejs_html(layout: FloorPlanLayout, height_px: int = 620) -> str:
     const sMax = isHoriz ? Math.max(w.x1, w.x2) : Math.max(w.y1, w.y2);
     const fixed = isHoriz ? w.y1 : w.x1;
 
-    const openings = [];
-    DATA.doors.filter((d) => (d.floor || 0) === wf).forEach((d) => {{
-      const topH = d.opening_type === "open_arch" ? Math.max(DOOR_H, H_WALL - 1.2) : DOOR_H;
-      if (isHoriz && d.orientation === "horizontal" && Math.abs(d.y - fixed) <= tol && d.x >= sMin - 0.1 && d.x <= sMax + 0.1) {{
-        openings.push({{ kind: "door", a: Math.max(sMin, d.x - d.width_ft / 2), b: Math.min(sMax, d.x + d.width_ft / 2), y0: 0, y1: topH, main: d.is_main_entrance }});
-      }} else if (!isHoriz && d.orientation === "vertical" && Math.abs(d.x - fixed) <= tol && d.y >= sMin - 0.1 && d.y <= sMax + 0.1) {{
-        openings.push({{ kind: "door", a: Math.max(sMin, d.y - d.width_ft / 2), b: Math.min(sMax, d.y + d.width_ft / 2), y0: 0, y1: topH, main: d.is_main_entrance }});
-      }}
-    }});
-    DATA.windows.filter((win) => (win.floor || 0) === wf).forEach((win) => {{
-      if (isHoriz && win.orientation === "horizontal" && Math.abs(win.y - fixed) <= tol && win.x >= sMin - 0.1 && win.x <= sMax + 0.1) {{
-        openings.push({{ kind: "window", a: Math.max(sMin, win.x - win.width_ft / 2), b: Math.min(sMax, win.x + win.width_ft / 2), y0: win.sill_height_ft, y1: Math.min(H_WALL - 0.6, win.sill_height_ft + win.height_ft) }});
-      }} else if (!isHoriz && win.orientation === "vertical" && Math.abs(win.x - fixed) <= tol && win.y >= sMin - 0.1 && win.y <= sMax + 0.1) {{
-        openings.push({{ kind: "window", a: Math.max(sMin, win.y - win.width_ft / 2), b: Math.min(sMax, win.y + win.width_ft / 2), y0: win.sill_height_ft, y1: Math.min(H_WALL - 0.6, win.sill_height_ft + win.height_ft) }});
-      }}
-    }});
+    const wfRooms = DATA.rooms.filter((rm) => (rm.floor || 0) === wf);
+    const wfTerraces = wfRooms.filter((rm) => isTerraceRoom(rm));
+    const wfEnclosed = wfRooms.filter((rm) => !isTerraceRoom(rm));
 
-    openings.sort((o1, o2) => o1.a - o2.a);
-
-    const placeSpan = (a, b2, y0, y1, m, targetGroup) => {{
+    const placeSpan = (a, b2, y0, y1, m, targetGroup, customThick) => {{
       const len = b2 - a;
       if (len <= 0.04 || y1 <= y0) return;
       const mid = (a + b2) / 2;
+      const tUse = customThick || thick;
       if (isHoriz) {{
         const [tx, tz] = to3(mid, fixed);
-        addBox(targetGroup, tx, wfBaseY + y0, tz, len, y1 - y0, thick, m);
+        addBox(targetGroup, tx, wfBaseY + y0, tz, len, y1 - y0, tUse, m);
       }} else {{
         const [tx, tz] = to3(fixed, mid);
-        addBox(targetGroup, tx, wfBaseY + y0, tz, thick, y1 - y0, len, m);
+        addBox(targetGroup, tx, wfBaseY + y0, tz, tUse, y1 - y0, len, m);
       }}
     }};
 
-    let cursor = sMin;
-    openings.forEach((op) => {{
-      if (op.a > cursor + 0.03) {{
-        placeSpan(cursor, op.a, 0, H_WALL, mat, targetWallGroup);
+    // If this exterior wall borders any terrace on this floor, split at terrace/enclosed boundaries!
+    const subSpans = [];
+    if (w.is_exterior && wfTerraces.length) {{
+      const cutSet = new Set([sMin, sMax]);
+      wfRooms.forEach((rm) => {{
+        const lo = isHoriz ? rm.x : rm.y;
+        const hi = isHoriz ? rm.x + rm.width : rm.y + rm.height;
+        if (lo > sMin + 0.02 && lo < sMax - 0.02) cutSet.add(lo);
+        if (hi > sMin + 0.02 && hi < sMax - 0.02) cutSet.add(hi);
+      }});
+      const cuts = Array.from(cutSet).sort((p, q) => p - q);
+      for (let i = 0; i < cuts.length - 1; i++) {{
+        const a = cuts[i];
+        const bSeg = cuts[i + 1];
+        if (bSeg - a <= 0.04) continue;
+        const midS = (a + bSeg) / 2;
+        const mx = isHoriz ? midS : fixed;
+        const my = isHoriz ? fixed : midS;
+        const isParapet = ptInRoomList(mx, my, wfTerraces) && !ptInRoomList(mx, my, wfEnclosed);
+        subSpans.push({{ a, b: bSeg, isParapet }});
       }}
-      // Sill under window
-      if (op.y0 > 0.05) {{
-        placeSpan(op.a, op.b, 0, op.y0, mat, targetWallGroup);
-      }}
-      // Lintel above opening
-      if (H_WALL > op.y1 + 0.05) {{
-        placeSpan(op.a, op.b, op.y1, H_WALL, mat, targetWallGroup);
-      }}
-      // Glass pane or subtle main door frame
-      if (op.kind === "window") {{
-        const mid = (op.a + op.b) / 2;
-        const targetGlassGroup = floorGlassGroups[wf] || glassGroup;
-        if (isHoriz) {{
-          const [tx, tz] = to3(mid, fixed);
-          addBox(targetGlassGroup, tx, wfBaseY + op.y0, tz, op.b - op.a, op.y1 - op.y0, 0.14, wfGlassMat);
-        }} else {{
-          const [tx, tz] = to3(fixed, mid);
-          addBox(targetGlassGroup, tx, wfBaseY + op.y0, tz, 0.14, op.y1 - op.y0, op.b - op.a, wfGlassMat);
-        }}
-      }} else if (op.main) {{
-        placeSpan(op.a, op.a + 0.25, 0, op.y1, doorFrameMat, targetWallGroup);
-        placeSpan(op.b - 0.25, op.b, 0, op.y1, doorFrameMat, targetWallGroup);
-        placeSpan(op.a, op.b, op.y1 - 0.25, op.y1, doorFrameMat, targetWallGroup);
-      }}
-      cursor = Math.max(cursor, op.b);
-    }});
-
-    if (sMax > cursor + 0.03) {{
-      placeSpan(cursor, sMax, 0, H_WALL, mat, targetWallGroup);
+    }} else {{
+      subSpans.push({{ a: sMin, b: sMax, isParapet: false }});
     }}
+
+    subSpans.forEach((seg) => {{
+      if (seg.isParapet) {{
+        // Low 3.2 ft stone parapet + top coping rail (zero windows on open terrace!)
+        placeSpan(seg.a, seg.b, 0, PARAPET_H, parapetMat, targetWallGroup, Math.max(0.5, thick * 0.78));
+        placeSpan(seg.a, seg.b, PARAPET_H, PARAPET_H + 0.18, copingMat, targetWallGroup, Math.max(0.62, thick * 0.96));
+        return;
+      }}
+
+      const openings = [];
+      DATA.doors.filter((d) => (d.floor || 0) === wf).forEach((d) => {{
+        const isGarageGate = d.opening_type === "open_arch" && !d.room_b && !d.is_main_entrance;
+        const topH = isGarageGate
+          ? Math.max(8.5, H_WALL - 1.2)
+          : (d.opening_type === "open_arch" ? Math.max(DOOR_H, H_WALL - 1.2) : DOOR_H);
+        if (isHoriz && d.orientation === "horizontal" && Math.abs(d.y - fixed) <= tol && d.x >= seg.a - 0.1 && d.x <= seg.b + 0.1) {{
+          openings.push({{ kind: "door", a: Math.max(seg.a, d.x - d.width_ft / 2), b: Math.min(seg.b, d.x + d.width_ft / 2), y0: 0, y1: topH, main: d.is_main_entrance, garage: isGarageGate }});
+        }} else if (!isHoriz && d.orientation === "vertical" && Math.abs(d.x - fixed) <= tol && d.y >= seg.a - 0.1 && d.y <= seg.b + 0.1) {{
+          openings.push({{ kind: "door", a: Math.max(seg.a, d.y - d.width_ft / 2), b: Math.min(seg.b, d.y + d.width_ft / 2), y0: 0, y1: topH, main: d.is_main_entrance, garage: isGarageGate }});
+        }}
+      }});
+      DATA.windows.filter((win) => (win.floor || 0) === wf).forEach((win) => {{
+        if (isHoriz && win.orientation === "horizontal" && Math.abs(win.y - fixed) <= tol && win.x >= seg.a - 0.1 && win.x <= seg.b + 0.1) {{
+          openings.push({{ kind: "window", a: Math.max(seg.a, win.x - win.width_ft / 2), b: Math.min(seg.b, win.x + win.width_ft / 2), y0: win.sill_height_ft, y1: Math.min(H_WALL - 0.6, win.sill_height_ft + win.height_ft) }});
+        }} else if (!isHoriz && win.orientation === "vertical" && Math.abs(win.x - fixed) <= tol && win.y >= seg.a - 0.1 && win.y <= seg.b + 0.1) {{
+          openings.push({{ kind: "window", a: Math.max(seg.a, win.y - win.width_ft / 2), b: Math.min(seg.b, win.y + win.width_ft / 2), y0: win.sill_height_ft, y1: Math.min(H_WALL - 0.6, win.sill_height_ft + win.height_ft) }});
+        }}
+      }});
+
+      openings.sort((o1, o2) => o1.a - o2.a);
+
+      let cursor = seg.a;
+      openings.forEach((op) => {{
+        if (op.a > cursor + 0.03) {{
+          placeSpan(cursor, op.a, 0, H_WALL, mat, targetWallGroup);
+        }}
+        if (op.y0 > 0.05) {{
+          placeSpan(op.a, op.b, 0, op.y0, mat, targetWallGroup);
+        }}
+        if (H_WALL > op.y1 + 0.05) {{
+          placeSpan(op.a, op.b, op.y1, H_WALL, mat, targetWallGroup);
+        }}
+        if (op.kind === "window") {{
+          const mid = (op.a + op.b) / 2;
+          const targetGlassGroup = floorGlassGroups[wf] || glassGroup;
+          if (isHoriz) {{
+            const [tx, tz] = to3(mid, fixed);
+            addBox(targetGlassGroup, tx, wfBaseY + op.y0, tz, op.b - op.a, op.y1 - op.y0, 0.14, wfGlassMat);
+          }} else {{
+            const [tx, tz] = to3(fixed, mid);
+            addBox(targetGlassGroup, tx, wfBaseY + op.y0, tz, 0.14, op.y1 - op.y0, op.b - op.a, wfGlassMat);
+          }}
+        }} else if (op.garage) {{
+          // Crisp dark-metal garage portal frame & lintel for exterior Car Parking entry
+          placeSpan(op.a, op.a + 0.3, 0, op.y1, floorCopingMats[wf] || copingMat, targetWallGroup);
+          placeSpan(op.b - 0.3, op.b, 0, op.y1, floorCopingMats[wf] || copingMat, targetWallGroup);
+          placeSpan(op.a, op.b, op.y1 - 0.3, op.y1, floorCopingMats[wf] || copingMat, targetWallGroup);
+        }} else if (op.main) {{
+          placeSpan(op.a, op.a + 0.25, 0, op.y1, doorFrameMat, targetWallGroup);
+          placeSpan(op.b - 0.25, op.b, 0, op.y1, doorFrameMat, targetWallGroup);
+          placeSpan(op.a, op.b, op.y1 - 0.25, op.y1, doorFrameMat, targetWallGroup);
+        }}
+        cursor = Math.max(cursor, op.b);
+      }});
+
+      if (seg.b > cursor + 0.03) {{
+        placeSpan(cursor, seg.b, 0, H_WALL, mat, targetWallGroup);
+      }}
+    }});
   }});
+
+  // Concrete driveway apron connecting exterior Car Parking gate toward the road!
+  DATA.doors
+    .filter((d) => (d.floor || 0) === 0 && d.opening_type === "open_arch" && !d.room_b && !d.is_main_entrance)
+    .forEach((gd) => {{
+      if (gd.orientation === "horizontal" && gd.y > 0.2) {{
+        const apronLen = gd.y + 0.2;
+        const [ax, az] = to3(gd.x, gd.y / 2);
+        const apron = new THREE.Mesh(
+          new THREE.BoxGeometry(gd.width_ft, 0.1, apronLen),
+          new THREE.MeshStandardMaterial({{ color: 0xcbd5e1, roughness: 0.92 }})
+        );
+        apron.position.set(ax, 0.11, az);
+        apron.receiveShadow = true;
+        gardenGroup.add(apron);
+      }}
+    }});
 
   scene.add(wallGroup);
   scene.add(glassGroup);

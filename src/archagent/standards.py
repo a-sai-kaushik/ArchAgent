@@ -86,7 +86,9 @@ MIN_ROOM_NORMS: dict[RoomType, tuple[float, float]] = {
     "pooja": (3.5, 14.0),
     "courtyard": (5.0, 30.0),
     "utility": (3.5, 16.0),
-    "parking": (8.0, 90.0),
+    "pantry": (4.0, 20.0),
+    "store": (4.0, 18.0),
+    "parking": (9.5, 140.0),
     "foyer": (4.0, 20.0),
     "balcony": (3.25, 18.0),
     "corridor": (3.0, 12.0),
@@ -106,7 +108,9 @@ ROOM_AREA_SPECS: dict[RoomType, tuple[float, float, float]] = {
     "pooja": (24.0, 36.0, 3.75),
     "courtyard": (72.0, 130.0, 6.0),
     "utility": (32.0, 52.0, 4.0),
-    "parking": (140.0, 185.0, 9.0),
+    "pantry": (48.0, 90.0, 4.5),
+    "store": (42.0, 80.0, 4.5),
+    "parking": (200.0, 280.0, 10.5),
     "foyer": (42.0, 68.0, 4.5),
     "balcony": (52.0, 90.0, 4.5),
     "corridor": (48.0, 180.0, 3.5),
@@ -120,6 +124,8 @@ MAX_SERVICE_AREA_SQFT: dict[RoomType, float] = {
     "bathroom": 72.0,
     "pooja": 45.0,
     "utility": 65.0,
+    "pantry": 95.0,
+    "store": 90.0,
 }
 
 # [B: design_heuristic] Aspect ratio limits
@@ -131,6 +137,8 @@ ASPECT_RATIO_RELAXED: set[RoomType] = {
     "foyer",
     "toilet",
     "pooja",
+    "pantry",
+    "store",
 }
 MAX_ASPECT_RATIO_HABITABLE: float = 2.8
 MAX_ASPECT_RATIO_RELAXED: float = 6.0
@@ -144,6 +152,8 @@ PASS_THROUGH_BLOCKED_TYPES: set[RoomType] = {
     "master_bedroom",
     "pooja",
     "utility",
+    "pantry",
+    "store",
     "study",
     "kitchen",
 }
@@ -155,7 +165,7 @@ CIRCULATION_HUB_TYPES: set[RoomType] = {
     "courtyard",
     "parking",
 }
-SINGLE_DOOR_TYPES: set[RoomType] = {"toilet", "bathroom", "pooja", "study", "balcony"}
+SINGLE_DOOR_TYPES: set[RoomType] = {"toilet", "bathroom", "pooja", "pantry", "store", "study", "balcony"}
 
 # [C: rendering_constant] Compass mapping (road is always at bottom y=0)
 NORTH_ANGLE_CW_DEG: dict[Direction, float] = {

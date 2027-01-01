@@ -95,56 +95,145 @@ def render_blueprint_png(
 
     # Rooms
     for r in layout.rooms:
-        # Staircase tread hatching & direction arrow synced identically with SVG & 3D model
+        # Staircase tread hatching & dog-leg U-turn arrows synced identically with SVG & 3D model
         if r.room_type == "staircase":
-            along_y = r.height >= r.width
-            span = r.height if along_y else r.width
-            landing_ft = min(2.8, span * 0.24)
-            run_ft = max(2.0, span - 2.0 * landing_ft)
-            steps = max(7, min(12, int(run_ft / 0.85)))
-            st_door = next((d for d in layout.doors if d.room_a == r.id or d.room_b == r.id), None)
-            reverse_dir = False
-            if st_door is not None:
-                d_coord = st_door.y if along_y else st_door.x
-                r_mid = r.cy if along_y else r.cx
-                reverse_dir = d_coord > r_mid
-            if along_y:
-                for ti in range(steps + 1):
-                    ty = r.y + landing_ft + (run_ft * ti / steps)
-                    ax.plot([r.x + 0.2, r.x2 - 0.2], [ty, ty], color="#64748B", linewidth=0.55, zorder=2.5)
-                y_start = r.y2 - landing_ft * 0.6 if reverse_dir else r.y + landing_ft * 0.6
-                y_end = r.y + landing_ft * 0.6 if reverse_dir else r.y2 - landing_ft * 0.6
-                ax.annotate(
-                    "",
-                    xy=(r.cx, y_end),
-                    xytext=(r.cx, y_start),
-                    arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.1},
-                    zorder=2.8,
+            is_top_floor = layout.floors > 1 and r.floor >= layout.floors - 1
+            if is_top_floor:
+                void_rect = patches.Rectangle(
+                    (r.x + 0.25, r.y + 0.25),
+                    max(0.5, r.width - 0.5),
+                    max(0.5, r.height - 0.5),
+                    linewidth=0.9,
+                    edgecolor="#475569",
+                    facecolor="#F1F5F9",
+                    linestyle="--",
+                    zorder=2.4,
                 )
+                ax.add_patch(void_rect)
+                ax.plot([r.x + 0.3, r.x2 - 0.3], [r.y + 0.3, r.y2 - 0.3], color="#94A3B8", linewidth=0.7, zorder=2.5)
+                ax.plot([r.x + 0.3, r.x2 - 0.3], [r.y2 - 0.3, r.y + 0.3], color="#94A3B8", linewidth=0.7, zorder=2.5)
+                from_lbl = "FROM G (DN)" if r.floor == 1 else f"FROM {r.floor - 1}F (DN)"
+                ax.text(r.cx, r.cy + r.height * 0.28, from_lbl, ha="center", va="center", fontsize=6.0, fontweight="bold", color="#0F766E", zorder=3)
             else:
-                for ti in range(steps + 1):
-                    tx = r.x + landing_ft + (run_ft * ti / steps)
-                    ax.plot([tx, tx], [r.y + 0.2, r.y2 - 0.2], color="#64748B", linewidth=0.55, zorder=2.5)
-                x_start = r.x2 - landing_ft * 0.6 if reverse_dir else r.x + landing_ft * 0.6
-                x_end = r.x + landing_ft * 0.6 if reverse_dir else r.x2 - landing_ft * 0.6
-                ax.annotate(
-                    "",
-                    xy=(x_end, r.cy),
-                    xytext=(x_start, r.cy),
-                    arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.1},
-                    zorder=2.8,
+                along_y = r.height >= r.width
+                span = r.height if along_y else r.width
+                cross = r.width if along_y else r.height
+                landing_ft = min(2.8, span * 0.24)
+                run_ft = max(2.0, span - 2.0 * landing_ft)
+                st_door = next(
+                    (d for d in layout.doors if d.floor == r.floor and (d.room_a == r.id or d.room_b == r.id)),
+                    None,
                 )
+                reverse_dir = False
+                if st_door is not None:
+                    d_coord = st_door.y if along_y else st_door.x
+                    r_mid = r.cy if along_y else r.cx
+                    reverse_dir = d_coord > r_mid
+                use_dogleg = layout.floors > 1 and cross >= 5.5
+                if use_dogleg:
+                    steps_half = max(5, min(7, int(run_ft / 0.95)))
+                    if along_y:
+                        ax.plot([r.cx, r.cx], [r.y + landing_ft, r.y2 - landing_ft], color="#0F172A", linewidth=1.0, zorder=2.6)
+                        for ti in range(steps_half + 1):
+                            ty = r.y + landing_ft + (run_ft * ti / steps_half)
+                            ax.plot([r.x + 0.2, r.cx - 0.1], [ty, ty], color="#64748B", linewidth=0.55, zorder=2.5)
+                            ax.plot([r.cx + 0.1, r.x2 - 0.2], [ty, ty], color="#64748B", linewidth=0.55, zorder=2.5)
+                        f1x, f2x = r.x + r.width * 0.25, r.x + r.width * 0.75
+                        ya, yb = (r.y2 - landing_ft * 0.55, r.y + landing_ft * 0.55) if reverse_dir else (r.y + landing_ft * 0.55, r.y2 - landing_ft * 0.55)
+                        ax.plot([f1x, f1x], [ya, yb], color="#0F766E", linewidth=1.0, zorder=2.8)
+                        ax.plot([f1x, f2x], [yb, yb], color="#0F766E", linewidth=0.9, linestyle="--", zorder=2.8)
+                        ax.annotate("", xy=(f2x, ya), xytext=(f2x, yb), arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.0}, zorder=2.8)
+                    else:
+                        ax.plot([r.x + landing_ft, r.x2 - landing_ft], [r.cy, r.cy], color="#0F172A", linewidth=1.0, zorder=2.6)
+                        for ti in range(steps_half + 1):
+                            tx = r.x + landing_ft + (run_ft * ti / steps_half)
+                            ax.plot([tx, tx], [r.y + 0.2, r.cy - 0.1], color="#64748B", linewidth=0.55, zorder=2.5)
+                            ax.plot([tx, tx], [r.cy + 0.1, r.y2 - 0.2], color="#64748B", linewidth=0.55, zorder=2.5)
+                        f1y, f2y = r.y + r.height * 0.25, r.y + r.height * 0.75
+                        xa, xb = (r.x2 - landing_ft * 0.55, r.x + landing_ft * 0.55) if reverse_dir else (r.x + landing_ft * 0.55, r.x2 - landing_ft * 0.55)
+                        ax.plot([xa, xb], [f1y, f1y], color="#0F766E", linewidth=1.0, zorder=2.8)
+                        ax.plot([xb, xb], [f1y, f2y], color="#0F766E", linewidth=0.9, linestyle="--", zorder=2.8)
+                        ax.annotate("", xy=(xa, f2y), xytext=(xb, f2y), arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.0}, zorder=2.8)
+                else:
+                    steps = max(7, min(12, int(run_ft / 0.85)))
+                    if along_y:
+                        for ti in range(steps + 1):
+                            ty = r.y + landing_ft + (run_ft * ti / steps)
+                            ax.plot([r.x + 0.2, r.x2 - 0.2], [ty, ty], color="#64748B", linewidth=0.55, zorder=2.5)
+                        y_start = r.y2 - landing_ft * 0.6 if reverse_dir else r.y + landing_ft * 0.6
+                        y_end = r.y + landing_ft * 0.6 if reverse_dir else r.y2 - landing_ft * 0.6
+                        ax.annotate(
+                            "",
+                            xy=(r.cx, y_end),
+                            xytext=(r.cx, y_start),
+                            arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.1},
+                            zorder=2.8,
+                        )
+                    else:
+                        for ti in range(steps + 1):
+                            tx = r.x + landing_ft + (run_ft * ti / steps)
+                            ax.plot([tx, tx], [r.y + 0.2, r.y2 - 0.2], color="#64748B", linewidth=0.55, zorder=2.5)
+                        x_start = r.x2 - landing_ft * 0.6 if reverse_dir else r.x + landing_ft * 0.6
+                        x_end = r.x + landing_ft * 0.6 if reverse_dir else r.x2 - landing_ft * 0.6
+                        ax.annotate(
+                            "",
+                            xy=(x_end, r.cy),
+                            xytext=(x_start, r.cy),
+                            arrowprops={"arrowstyle": "->", "color": "#0F766E", "lw": 1.1},
+                            zorder=2.8,
+                        )
 
+        is_terrace = "terrace" in r.id.lower() or "terrace" in r.name.lower()
         rect = patches.Rectangle(
             (r.x, r.y),
             r.width,
             r.height,
             linewidth=0.6,
             edgecolor="none",
-            facecolor=ROOM_COLORS.get(r.room_type, "#FFFFFF"),
+            facecolor="#EFECE6" if is_terrace else ROOM_COLORS.get(r.room_type, "#FFFFFF"),
         )
         ax.add_patch(rect)
-        label = f"{r.name}\n{r.width:.1f}'×{r.height:.1f}'\n({r.area_sqft:.0f} sf)"
+        if is_terrace:
+            tile_ft = 2.5
+            gx_t = r.x + tile_ft
+            while gx_t < r.x2 - 0.1:
+                ax.plot([gx_t, gx_t], [r.y, r.y2], color="#CBD5E1", linewidth=0.6, zorder=1.6)
+                gx_t += tile_ft
+            gy_t = r.y + tile_ft
+            while gy_t < r.y2 - 0.1:
+                ax.plot([r.x, r.x2], [gy_t, gy_t], color="#CBD5E1", linewidth=0.6, zorder=1.6)
+                gy_t += tile_ft
+            parapet_rect = patches.Rectangle(
+                (r.x + 0.12, r.y + 0.12),
+                max(0.2, r.width - 0.24),
+                max(0.2, r.height - 0.24),
+                linewidth=1.0,
+                edgecolor="#64748B",
+                facecolor="none",
+                linestyle="--",
+                zorder=1.8,
+            )
+            ax.add_patch(parapet_rect)
+        if r.room_type == "parking" and r.width >= 7.0 and r.height >= 10.0:
+            bay_w = min(r.width - 2.0, 6.8)
+            bay_h = min(r.height - 2.4, 13.5)
+            bx = r.cx - bay_w / 2.0
+            by = r.cy - bay_h / 2.0
+            bay = patches.FancyBboxPatch(
+                (bx, by),
+                bay_w,
+                bay_h,
+                boxstyle="round,pad=0.0,rounding_size=0.4",
+                linewidth=1.0,
+                edgecolor="#64748B",
+                facecolor="#F8FAFC",
+                alpha=0.55,
+                linestyle="--",
+                zorder=1.7,
+            )
+            ax.add_patch(bay)
+        display_name = "OPEN TERRACE" if is_terrace else r.name
+        label = f"{display_name}\n{r.width:.1f}'×{r.height:.1f}'\n({r.area_sqft:.0f} sf)"
         fs = 7.5 if min(r.width, r.height) >= 7.5 else 6.0
         rot = 90 if (r.room_type == "corridor" and r.height > r.width * 1.6) else 0
         ax.text(
@@ -159,8 +248,48 @@ def render_blueprint_png(
             rotation=rot,
         )
 
-    # Walls
+    # Walls (terrace-only exterior edges drawn as dashed parapet lines)
+    terrace_rects = [
+        (r.x, r.y, r.x2, r.y2)
+        for r in layout.rooms
+        if "terrace" in r.id.lower() or "terrace" in r.name.lower()
+    ]
+    enclosed_rects = [
+        (r.x, r.y, r.x2, r.y2)
+        for r in layout.rooms
+        if not ("terrace" in r.id.lower() or "terrace" in r.name.lower())
+    ]
+
+    def _touches_rect(mx: float, my: float, rects: list[tuple[float, float, float, float]]) -> bool:
+        return any(x0 - 0.15 <= mx <= x1 + 0.15 and y0 - 0.15 <= my <= y1 + 0.15 for x0, y0, x1, y1 in rects)
+
     for w in sorted(layout.walls, key=lambda s: s.is_exterior):
+        is_horiz_w = abs(w.y1 - w.y2) < 1e-3
+        if w.is_exterior and terrace_rects:
+            s_min = min(w.x1, w.x2) if is_horiz_w else min(w.y1, w.y2)
+            s_max = max(w.x1, w.x2) if is_horiz_w else max(w.y1, w.y2)
+            fixed_c = w.y1 if is_horiz_w else w.x1
+            cuts = {s_min, s_max}
+            for x0, y0, x1, y1 in terrace_rects + enclosed_rects:
+                lo, hi = (x0, x1) if is_horiz_w else (y0, y1)
+                if s_min < lo < s_max:
+                    cuts.add(lo)
+                if s_min < hi < s_max:
+                    cuts.add(hi)
+            pts = sorted(cuts)
+            for ia in range(len(pts) - 1):
+                a, b_seg = pts[ia], pts[ia + 1]
+                if b_seg - a < 0.05:
+                    continue
+                mid_s = (a + b_seg) / 2.0
+                mx, my = (mid_s, fixed_c) if is_horiz_w else (fixed_c, mid_s)
+                is_parapet = _touches_rect(mx, my, terrace_rects) and not _touches_rect(mx, my, enclosed_rects)
+                xs, ys = ([a, b_seg], [fixed_c, fixed_c]) if is_horiz_w else ([fixed_c, fixed_c], [a, b_seg])
+                if is_parapet:
+                    ax.plot(xs, ys, color="#64748B", linewidth=1.8, linestyle="--", zorder=2.9)
+                else:
+                    ax.plot(xs, ys, color="#0F172A", linewidth=3.4, solid_capstyle="projecting", zorder=3.0)
+            continue
         ax.plot(
             [w.x1, w.x2],
             [w.y1, w.y2],
@@ -174,12 +303,17 @@ def render_blueprint_png(
         half = d.width_ft / 2.0
         col = "#B45309" if d.is_main_entrance else "#0369A1"
         if d.opening_type == "open_arch":
+            is_garage_gate = d.room_b is None and not d.is_main_entrance
             if d.orientation == "horizontal":
-                ax.plot([d.x - half, d.x + half], [d.y, d.y], color="#FFFFFF", linewidth=4.8)
-                ax.plot([d.x - half, d.x + half], [d.y, d.y], color="#64748B", linewidth=1.0, linestyle="--")
+                ax.plot([d.x - half, d.x + half], [d.y, d.y], color="#FFFFFF", linewidth=6.2 if is_garage_gate else 4.8, zorder=3.5)
+                ax.plot([d.x - half, d.x + half], [d.y, d.y], color="#334155" if is_garage_gate else "#64748B", linewidth=1.4 if is_garage_gate else 1.0, linestyle="--", zorder=3.6)
+                if is_garage_gate:
+                    ax.text(d.x, d.y - 1.05, "CAR ENTRY", ha="center", va="top", fontsize=6.4, fontweight="bold", color="#334155", zorder=4.0)
             else:
-                ax.plot([d.x, d.x], [d.y - half, d.y + half], color="#FFFFFF", linewidth=4.8)
-                ax.plot([d.x, d.x], [d.y - half, d.y + half], color="#64748B", linewidth=1.0, linestyle="--")
+                ax.plot([d.x, d.x], [d.y - half, d.y + half], color="#FFFFFF", linewidth=6.2 if is_garage_gate else 4.8, zorder=3.5)
+                ax.plot([d.x, d.x], [d.y - half, d.y + half], color="#334155" if is_garage_gate else "#64748B", linewidth=1.4 if is_garage_gate else 1.0, linestyle="--", zorder=3.6)
+                if is_garage_gate:
+                    ax.text(d.x - 0.85, d.y, "CAR ENTRY", ha="center", va="center", fontsize=6.0, fontweight="bold", color="#334155", rotation=90, zorder=4.0)
             continue
         s = 1 if d.swing_sign >= 0 else -1
         if d.orientation == "horizontal":

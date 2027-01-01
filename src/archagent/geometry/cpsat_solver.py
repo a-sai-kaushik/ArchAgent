@@ -110,6 +110,7 @@ def solve_floor_plan_cpsat(
     wet_stack_targets: list[tuple[float, float]] | None = None,
     is_upper_floor: bool = False,
     floor_idx: int = 0,
+    fixed_envelope: bool = False,
 ) -> FloorPlanLayout | None:
     """Solve a single-floor layout with OR-Tools CP-SAT. Returns None if unavailable or infeasible."""
     try:
@@ -138,9 +139,10 @@ def solve_floor_plan_cpsat(
             if a.room_id in weight_map:
                 weight_map[a.room_id] *= min(1.35, max(0.75, a.area_weight))
 
-    # When upper-floor pinning is active, solve directly inside the passed envelope box so coordinates match Ground Floor!
-    if pinned_rooms:
+    # When fixed_envelope or upper-floor pinning is active, solve directly inside the shared envelope!
+    if pinned_rooms or fixed_envelope:
         envelope = buildable
+        notes = []
     else:
         envelope, notes = _compute_human_scale_footprint(
             rooms,
@@ -161,32 +163,37 @@ def solve_floor_plan_cpsat(
         env_y = round(min(envelope.y, buildable.y + buildable.height - env_h_ft), 4)
         env_y = max(buildable.y, env_y)
         envelope = BuildableBounds(x=env_x, y=env_y, width=round(env_w_ft, 4), height=round(env_h_ft, 4))
-    if pinned_rooms:
-        notes = []
 
     by_id = {r.id: r for r in rooms}
     beds = [r for r in rooms if r.room_type in {"master_bedroom", "bedroom"}]
-    attached_map: dict[str, RoomSpec] = {}
+    attached_pairs: list[tuple[str, RoomSpec]] = []
+    attached_ids_set: set[str] = set()
     unattached_toilets: list[RoomSpec] = []
     for r in rooms:
         if r.room_type in {"toilet", "bathroom"}:
             is_common_wc = any(tok in r.id.lower() or tok in r.name.lower() for tok in COMMON_TOILET_TOKENS)
             if not is_common_wc and brief.allow_attached_bath and r.is_attached_to and r.is_attached_to in by_id:
-                attached_map[r.is_attached_to] = r
+                attached_pairs.append((r.is_attached_to, r))
+                attached_ids_set.add(r.id)
             else:
                 unattached_toilets.append(r)
+        elif r.room_type == "balcony" and r.is_attached_to and r.is_attached_to in by_id:
+            attached_pairs.append((r.is_attached_to, r))
+            attached_ids_set.add(r.id)
 
     work_specs = list(rooms)
     hall_spec: RoomSpec | None = None
-    if beds and allow_hallway and not is_upper_floor:
-        hall_w_ft = 4.0 if envelope.width >= 29.0 else 3.5
+    stair_spec_local = next((r for r in rooms if r.room_type == "staircase"), None)
+    has_living = any(r.room_type == "living" for r in rooms)
+    if (beds and allow_hallway and not is_upper_floor) or (is_upper_floor and not has_living and stair_spec_local is not None):
+        hall_w_ft = 4.0 if (envelope.width >= 29.0 and not is_upper_floor) else 3.75
         hall_spec = RoomSpec(
-            id=f"hallway_spine_f{floor_idx}" if floor_idx > 0 else "hallway_spine",
-            name="Hallway / Passage",
+            id=f"landing_f{floor_idx}" if is_upper_floor else "hallway_spine",
+            name="Stair Landing" if is_upper_floor else "Hallway / Passage",
             room_type="corridor",
             floor=floor_idx,
-            preferred_zone="back_center",
-            target_area_sqft=round(hall_w_ft * 14.0, 1),
+            preferred_zone="mid_center" if is_upper_floor else "back_center",
+            target_area_sqft=round(hall_w_ft * (11.0 if is_upper_floor else 14.0), 1),
             min_width_ft=hall_w_ft,
             is_circulation=True,
             is_requested=False,
@@ -243,19 +250,46 @@ def solve_floor_plan_cpsat(
                 cap_ft2 = min(max_svc_ft2 or 68.0, r.max_area_sqft or 68.0, 62.0)
                 min_area_u2 = _area_to_u2(max(min_area_ft, 24.0))
                 max_area_u2 = _area_to_u2(max(cap_ft2, min_area_ft + 8.0))
+            elif r.room_type == "parking":
+                # Spacious Indian single-car parking bay (at least ~9.5' x 14', up to ~14.5' x 20')
+                w_lo = min(bw, _to_u(9.5))
+                h_lo = min(bh, _to_u(14.0))
+                w_hi = min(bw, _to_u(14.5))
+                h_hi = min(bh, _to_u(20.0))
+                min_area_u2 = _area_to_u2(140.0)
+                max_area_u2 = _area_to_u2(max(r.max_area_sqft or 280.0, 260.0))
+            elif r.room_type == "staircase":
+                w_hi = min(bw, _to_u(8.5))
+                h_hi = min(bh, _to_u(12.5))
+                min_area_u2 = _area_to_u2(max(min_area_ft, 64.0))
+                max_area_u2 = _area_to_u2(max(r.max_area_sqft or 110.0, 96.0))
             elif max_svc_ft2 is not None:
-                w_hi = min(bw, _to_u(10.0))
-                h_hi = min(bh, _to_u(10.0))
+                w_hi = min(bw, _to_u(12.0 if not cap_human_scale else 10.0))
+                h_hi = min(bh, _to_u(12.0 if not cap_human_scale else 10.0))
                 min_area_u2 = _area_to_u2(min_area_ft)
-                max_area_u2 = _area_to_u2(min(max_svc_ft2, r.max_area_sqft or max_svc_ft2))
+                svc_cap = (max_svc_ft2 * 1.45) if (not cap_human_scale and r.room_type in {"pantry", "store", "utility"}) else max_svc_ft2
+                max_area_u2 = _area_to_u2(min(svc_cap, max(r.max_area_sqft or svc_cap, svc_cap)))
             else:
                 target_a = weight_map.get(r.id, r.target_area_sqft)
                 max_cap = r.max_area_sqft or max(target_a * 1.45, 220.0)
-                if r.room_type == "living":
-                    # Prevent super-wide skinny living rooms while allowing full front-band flush fit!
-                    w_hi = min(bw, _to_u(27.0))
-                    h_hi = min(bh, _to_u(18.0))
-                    max_cap = min(max(max_cap, 360.0), 400.0)
+                if not cap_human_scale or fixed_envelope:
+                    # Allow habitable rooms to breathe smoothly inside shared multi-floor envelopes
+                    max_cap = max(max_cap, envelope.area_sqft * 0.55 if not cap_human_scale else max_cap * 1.4)
+                if r.room_type == "balcony":
+                    if "terrace" in r.id.lower() or "terrace" in r.name.lower():
+                        # Open Terrace gets generous outdoor deck proportions on an exterior edge
+                        w_hi = min(bw, _to_u(20.0))
+                        h_hi = min(bh, _to_u(14.0))
+                        max_cap = min(max(max_cap, 180.0), 260.0)
+                    else:
+                        # Keep compact balcony on ONE exterior side (never swallow the whole plot!)
+                        w_hi = min(bw, _to_u(14.0))
+                        h_hi = min(bh, _to_u(6.5))
+                        max_cap = min(max(max_cap, 60.0), 95.0)
+                elif r.room_type == "living":
+                    w_hi = min(bw, _to_u(27.0 if cap_human_scale else envelope.width))
+                    h_hi = min(bh, _to_u(18.0 if cap_human_scale else envelope.height))
+                    max_cap = min(max(max_cap, 360.0), 420.0 if cap_human_scale else envelope.area_sqft * 0.65)
                 elif r.room_type in {"master_bedroom", "bedroom", "dining", "kitchen"}:
                     w_hi = min(bw, _to_u(math.sqrt(max_cap * 2.2) + 3.0))
                     h_hi = min(bh, _to_u(math.sqrt(max_cap * 2.2) + 3.0))
@@ -283,25 +317,6 @@ def solve_floor_plan_cpsat(
 
         # Exact aspect ratio bound (eliminates 3.4:1 living rooms & sliver toilets!)
         max_ratio_x10 = int(round((MAX_ASPECT_RATIO_RELAXED if r.room_type in ASPECT_RATIO_RELAXED else MAX_ASPECT_RATIO_HABITABLE) * 10))
-        if r.id in (pinned_rooms or {}):
-            pin = pinned_rooms[r.id]  # type: ignore[index]
-            # Use raw round() (not _to_u which clamps >= 1) so pinned staircase at x==envelope.x stays 0.00 ft exact!
-            px = max(0, min(bw - 1, int(round((pin.x - envelope.x) * _UNITS_PER_FT))))
-            py = max(0, min(bh - 1, int(round((pin.y - envelope.y) * _UNITS_PER_FT))))
-            pw = max(1, min(bw - px, int(round(pin.width * _UNITS_PER_FT))))
-            ph = max(1, min(bh - py, int(round(pin.height * _UNITS_PER_FT))))
-            x = model.NewIntVar(px, px, f"{r.id}_x")
-            y = model.NewIntVar(py, py, f"{r.id}_y")
-            w = model.NewIntVar(pw, pw, f"{r.id}_w")
-            h = model.NewIntVar(ph, ph, f"{r.id}_h")
-            x2 = model.NewIntVar(px + pw, px + pw, f"{r.id}_x2")
-            y2 = model.NewIntVar(py + ph, py + ph, f"{r.id}_y2")
-            area = model.NewIntVar(pw * ph, pw * ph, f"{r.id}_area")
-            x_ivs.append(model.NewIntervalVar(x, w, x2, f"{r.id}_xiv"))
-            y_ivs.append(model.NewIntervalVar(y, h, y2, f"{r.id}_yiv"))
-            rv[r.id] = {"spec": r, "x": x, "y": y, "w": w, "h": h, "x2": x2, "y2": y2, "area": area}
-            continue
-
         if r.room_type == "corridor":
             max_ratio_x10 = 60
         elif r.room_type in {"toilet", "bathroom"}:
@@ -328,9 +343,11 @@ def solve_floor_plan_cpsat(
     kitchen = next((r for r in rooms if r.room_type == "kitchen"), None)
     foyer = next((r for r in rooms if r.room_type == "foyer"), None)
     utility = next((r for r in rooms if r.room_type == "utility"), None)
+    pantry = next((r for r in rooms if r.room_type == "pantry"), None)
+    store = next((r for r in rooms if r.room_type == "store"), None)
     pooja = next((r for r in rooms if r.room_type == "pooja"), None)
     parking = next((r for r in rooms if r.room_type == "parking"), None)
-    balcony = next((r for r in rooms if r.room_type == "balcony"), None)
+    unattached_balconies = [r for r in rooms if r.room_type == "balcony" and r.id not in attached_ids_set]
     courtyard = next((r for r in rooms if r.room_type == "courtyard"), None)
     study = next((r for r in rooms if r.room_type == "study"), None)
 
@@ -344,8 +361,9 @@ def solve_floor_plan_cpsat(
             model.Add(rv[living.id]["y"] == 0)
         if parking:
             model.Add(rv[parking.id]["y"] == 0)
-        if balcony:
-            model.Add(rv[balcony.id]["y"] == 0)
+        for bal_u in unattached_balconies:
+            if not ("terrace" in bal_u.id.lower() or "terrace" in bal_u.name.lower()):
+                model.Add(rv[bal_u.id]["y"] == 0)
 
     # Real-world hierarchy: Living >= largest Bedroom
     if living and beds:
@@ -358,7 +376,7 @@ def solve_floor_plan_cpsat(
     def add_e(a: str, b: str, ctype: str = "door") -> None:
         planned_edges.append(ConnectionEdge(from_room=a, to_room=b, connection_type=ctype))  # type: ignore[arg-type]
 
-    hub_spec = dining or living
+    hub_spec = dining or living or (stair_spec_local if is_upper_floor else None)
     if living and dining:
         model.Add(rv[dining.id]["y"] >= rv[living.id]["y2"] - _to_u(0.5))
         t = _add_rect_touch_bool(model, "liv_din", rv[living.id], rv[dining.id], _to_u(4.0))
@@ -383,18 +401,38 @@ def solve_floor_plan_cpsat(
         t = _add_rect_touch_bool(model, "prk_ent", rv[parking.id], rv[target.id], min_door_u)
         model.Add(t == 1)
         add_e(parking.id, target.id, "door")
-    if balcony and living:
-        t = _add_rect_touch_bool(model, "bal_liv", rv[balcony.id], rv[living.id], min_door_u)
+    for bal_u in unattached_balconies:
+        is_ter = "terrace" in bal_u.id.lower() or "terrace" in bal_u.name.lower()
+        bal_tgt = (hall_spec or hub_spec or living) if is_ter else (living or hall_spec or hub_spec)
+        if bal_tgt is not None and bal_tgt.id != bal_u.id:
+            t = _add_rect_touch_bool(model, f"bal_{bal_u.id}", rv[bal_u.id], rv[bal_tgt.id], min_door_u)
+            model.Add(t == 1)
+            add_e(bal_tgt.id, bal_u.id, "door")
+    if pooja and (hall_spec or hub_spec):
+        pj_tgt = (living if living else (hall_spec if is_upper_floor and hall_spec else hub_spec))
+        t = _add_rect_touch_bool(model, "pja_hub", rv[pooja.id], rv[pj_tgt.id], _to_u(2.75))  # type: ignore[union-attr]
         model.Add(t == 1)
-        add_e(living.id, balcony.id, "door")
-    if pooja and hub_spec:
-        t = _add_rect_touch_bool(model, "pja_hub", rv[pooja.id], rv[living.id if living else hub_spec.id], _to_u(2.75))
+        add_e(pj_tgt.id, pooja.id, "door")  # type: ignore[union-attr]
+    if pantry and (kitchen or dining or living or hall_spec or hub_spec):
+        p_tgt = kitchen or dining or living or hall_spec or hub_spec
+        t = _add_rect_touch_bool(model, "pan_hub", rv[pantry.id], rv[p_tgt.id], _to_u(2.5))  # type: ignore[union-attr]
         model.Add(t == 1)
-        add_e((living or hub_spec).id, pooja.id, "door")
+        add_e(p_tgt.id, pantry.id, "door")  # type: ignore[union-attr]
+    if store and (hall_spec or hub_spec):
+        s_tgt = hall_spec or hub_spec
+        t = _add_rect_touch_bool(model, "str_hub", rv[store.id], rv[s_tgt.id], _to_u(2.5))  # type: ignore[union-attr]
+        model.Add(t == 1)
+        add_e(s_tgt.id, store.id, "door")  # type: ignore[union-attr]
     if utility and kitchen:
         t = _add_rect_touch_bool(model, "utl_kit", rv[utility.id], rv[kitchen.id], _to_u(2.75))
         model.Add(t == 1)
         add_e(kitchen.id, utility.id, "door")
+    if kitchen and is_upper_floor and not living and not dining:
+        k_tgt = hall_spec or hub_spec
+        if k_tgt and k_tgt.id != kitchen.id:
+            t = _add_rect_touch_bool(model, "kit_up_hub", rv[kitchen.id], rv[k_tgt.id], min_door_u)
+            model.Add(t == 1)
+            add_e(k_tgt.id, kitchen.id, "open_arch")
     if courtyard and hub_spec:
         t = _add_rect_touch_bool(model, "crt_hub", rv[courtyard.id], rv[hub_spec.id], min_door_u)
         model.Add(t == 1)
@@ -404,10 +442,11 @@ def solve_floor_plan_cpsat(
         model.Add(t == 1)
         add_e(hub_spec.id, study.id, "door")
 
-    # Circulation hub feeding private rooms (hallway_spine when allowed, else open hub!)
+    # Circulation hub feeding private rooms (hallway_spine/landing when present, else open hub!)
     private_hub = hall_spec if hall_spec is not None else hub_spec
-    if hall_spec is not None and hub_spec is not None:
-        model.Add(rv[hall_spec.id]["y"] >= rv[hub_spec.id]["y2"] - _to_u(0.5))
+    if hall_spec is not None and hub_spec is not None and hub_spec.id != hall_spec.id:
+        if not is_upper_floor:
+            model.Add(rv[hall_spec.id]["y"] >= rv[hub_spec.id]["y2"] - _to_u(0.5))
         t = _add_rect_touch_bool(model, "hub_hall", rv[hub_spec.id], rv[hall_spec.id], min_door_u)
         model.Add(t == 1)
         add_e(hub_spec.id, hall_spec.id, "open_arch")
@@ -417,25 +456,26 @@ def solve_floor_plan_cpsat(
             t = _add_rect_touch_bool(model, f"hub_{b.id}", rv[private_hub.id], rv[b.id], min_door_u)
             model.Add(t == 1)
             add_e(private_hub.id, b.id, "door")
-            if hall_spec is not None:
-                # Keep bedrooms cleanly behind the day hub
+            if hall_spec is not None and not is_upper_floor:
+                # Keep bedrooms cleanly behind the day hub on Ground Floor
                 model.Add(rv[b.id]["y"] >= rv[hub_spec.id]["y2"] - _to_u(0.5))
         for wc in unattached_toilets:
             t = _add_rect_touch_bool(model, f"hub_{wc.id}", rv[private_hub.id], rv[wc.id], _to_u(2.75))
             model.Add(t == 1)
             add_e(private_hub.id, wc.id, "door")
 
-    # Attached toilets strictly touch their parent bedroom
-    for parent_id, bath_spec in attached_map.items():
-        if parent_id in rv and bath_spec.id in rv:
-            t = _add_rect_touch_bool(model, f"att_{parent_id}", rv[parent_id], rv[bath_spec.id], _to_u(2.75))
+    # Attached bathrooms AND bedroom-attached balconies strictly touch their parent bedroom!
+    for parent_id, att_spec in attached_pairs:
+        if parent_id in rv and att_spec.id in rv:
+            min_ov = _to_u(2.75) if att_spec.room_type in {"toilet", "bathroom"} else _to_u(3.0)
+            t = _add_rect_touch_bool(model, f"att_{parent_id}_{att_spec.id}", rv[parent_id], rv[att_spec.id], min_ov)
             model.Add(t == 1)
-            add_e(parent_id, bath_spec.id, "attached_door")
+            add_e(parent_id, att_spec.id, "attached_door")
 
-    # Staircase shaft MUST touch the floor's circulation hub (Hallway Spine or Family Lounge) on EVERY floor!
+    # Staircase shaft MUST touch the floor's circulation hub (Hallway Spine or Living/Lounge) on EVERY floor!
     for st in [r for r in rooms if r.room_type == "staircase"]:
         st_hub = hall_spec if hall_spec is not None else hub_spec
-        if st_hub is not None and st_hub.id in rv:
+        if st_hub is not None and st_hub.id != st.id and st_hub.id in rv:
             t_st = _add_rect_touch_bool(model, f"st_hub_{st.id}", rv[st.id], rv[st_hub.id], min_door_u)
             model.Add(t_st == 1)
             add_e(st.id, st_hub.id, "open_arch")
@@ -492,17 +532,20 @@ def solve_floor_plan_cpsat(
     if beds and variant == 3:
         obj_terms.append((bw - rv[beds[0].id]["x2"]) * 2)
 
-    # Keep toilets slightly tucked toward exterior edge
+    # Keep toilets AND balconies strictly tucked along an exterior wall (never trapped inside!)
     for r in rooms:
-        if r.room_type in {"toilet", "bathroom"}:
+        if r.room_type in {"toilet", "bathroom", "balcony"}:
             v = rv[r.id]
             is_ext_x = model.NewBoolVar(f"{r.id}_ext_x")
             is_ext_x2 = model.NewBoolVar(f"{r.id}_ext_x2")
+            is_ext_y = model.NewBoolVar(f"{r.id}_ext_y")
             is_ext_y2 = model.NewBoolVar(f"{r.id}_ext_y2")
             model.Add(v["x"] == 0).OnlyEnforceIf(is_ext_x)
             model.Add(v["x2"] == max_x2).OnlyEnforceIf(is_ext_x2)
+            model.Add(v["y"] == 0).OnlyEnforceIf(is_ext_y)
             model.Add(v["y2"] == max_y2).OnlyEnforceIf(is_ext_y2)
-            obj_terms.append((3 - (is_ext_x + is_ext_x2 + is_ext_y2)) * 80)
+            wt = 450 if r.room_type == "balcony" else 80
+            obj_terms.append((4 - (is_ext_x + is_ext_x2 + is_ext_y + is_ext_y2)) * wt)
 
     model.Minimize(sum(obj_terms))
 

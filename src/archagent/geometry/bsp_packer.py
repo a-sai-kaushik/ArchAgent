@@ -61,6 +61,20 @@ def pack_floor_plan(
             int_thickness_ft=int_thickness_ft,
             cap_human_scale=cap_human_scale,
         )
+        # If human-scale capped envelope was shrunk too tightly (e.g. from small LLM area guesses),
+        # retry CP-SAT on the full buildable envelope before falling back to Spine-BSP!
+        if candidate is None and cap_human_scale:
+            logger.info("CP-SAT infeasible under capped envelope — retrying with full buildable envelope.")
+            candidate = solve_floor_plan_cpsat(
+                brief=brief,
+                setbacks=setbacks,
+                buildable=buildable,
+                zoning=zoning,
+                ceiling_height_ft=ceiling_height_ft,
+                ext_thickness_ft=ext_thickness_ft,
+                int_thickness_ft=int_thickness_ft,
+                cap_human_scale=False,
+            )
         if candidate is not None:
             if solver_engine == "ortools":
                 return candidate

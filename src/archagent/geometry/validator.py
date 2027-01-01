@@ -82,11 +82,13 @@ def validate_layout(
                 )
             )
 
-    # 3. Strict Room Lock check — no unrequested rooms allowed! (Single-floor exact mode)
-    if brief is not None and brief.strict_room_lock and layout.floors == 1:
+    # 3. Strict Room Lock check — no unrequested rooms allowed!
+    # Applies to single-floor AND explicit per-floor multi-floor prompts (G+1 duplex / G+2 triplex).
+    has_explicit_multifloor = brief is not None and any(r.floor > 0 for r in brief.rooms)
+    if brief is not None and brief.strict_room_lock and (layout.floors == 1 or has_explicit_multifloor):
         allowed_ids = {r.id for r in brief.rooms}
         for r in rooms:
-            if r.is_circulation or r.is_auto_inserted:
+            if r.is_circulation or r.is_auto_inserted or r.room_type == "staircase":
                 continue
             if r.id not in allowed_ids:
                 issues.append(
@@ -185,6 +187,7 @@ def validate_layout(
     door_counts: dict[str, int] = {r.id: 0 for r in rooms}
     bed_entry_doors: dict[str, int] = {r.id: 0 for r in rooms}
     bed_attached_doors: dict[str, int] = {r.id: 0 for r in rooms}
+    bed_balcony_doors: dict[str, int] = {r.id: 0 for r in rooms}
 
     for d in layout.doors:
         if d.opening_type == "open_arch":
@@ -201,7 +204,10 @@ def validate_layout(
         is_att = (ra.is_attached_to == rb.id) or (rb.is_attached_to == ra.id)
         for r in (ra, rb):
             if r.room_type in {"bedroom", "master_bedroom"}:
-                if is_att:
+                other = rb if r.id == ra.id else ra
+                if is_att and other.room_type == "balcony":
+                    bed_balcony_doors[r.id] += 1
+                elif is_att:
                     bed_attached_doors[r.id] += 1
                 else:
                     bed_entry_doors[r.id] += 1
@@ -210,7 +216,7 @@ def validate_layout(
     for r in rooms:
         cnt = door_counts.get(r.id, 0)
         if r.room_type in {"bedroom", "master_bedroom"}:
-            if bed_entry_doors[r.id] > 1 or bed_attached_doors[r.id] > 1:
+            if bed_entry_doors[r.id] > 1 or bed_attached_doors[r.id] > 1 or bed_balcony_doors[r.id] > 1:
                 single_entry_bedrooms_ok = False
                 issues.append(
                     CriticIssue(
@@ -218,13 +224,14 @@ def validate_layout(
                         code="DOOR_LIMIT_EXCEEDED",
                         room_ids=[r.id],
                         message=(
-                            f"{r.name} has {bed_entry_doors[r.id]} entry door(s) and "
-                            f"{bed_attached_doors[r.id]} attached bath door(s) — max allowed is 1 entry (+1 attached bath)."
+                            f"{r.name} has {bed_entry_doors[r.id]} entry door(s), "
+                            f"{bed_attached_doors[r.id]} attached bath door(s), and "
+                            f"{bed_balcony_doors[r.id]} attached balcony door(s) — max allowed is 1 entry (+1 attached bath, +1 attached balcony)."
                         ),
-                        suggested_fix=f"Route {r.name} solely off the Hallway Spine with 1 entry door.",
+                        suggested_fix=f"Route {r.name} solely off the Hallway Spine/Landing with 1 entry door.",
                     )
                 )
-        elif r.room_type in {"toilet", "bathroom", "pooja", "study", "balcony"} and cnt > 1:
+        elif r.room_type in {"toilet", "bathroom", "pooja", "pantry", "store", "study", "balcony"} and cnt > 1:
             issues.append(
                 CriticIssue(
                     severity="error",
@@ -340,7 +347,39 @@ def validate_layout(
         reachable = [r.id for r in rooms if r.id in reachable_set]
         unreachable = [r.id for r in rooms if r.id in unreachable_set]
 
-        # 7B. Vertical staircase alignment check (HARD ERROR if misaligned across adjacent floors!)
+        # 7B. Vertical staircase alignment & landing access checks (HARD ERROR)
+        for f_idx in range(layout.floors):
+            st_cur = next((r for r in rooms if r.floor == f_idx and r.room_type == "staircase"), None)
+            if st_cur is not None:
+                st_openings = [
+                    d for d in layout.doors if d.floor == f_idx and (d.room_a == st_cur.id or d.room_b == st_cur.id)
+                ]
+                if not st_openings:
+                    issues.append(
+                        CriticIssue(
+                            severity="error",
+                            code="STAIR_LANDING_BLOCKED",
+                            room_ids=[st_cur.id],
+                            message=f"Floor {f_idx} Staircase has no doorway/open-arch connecting to a hub or landing.",
+                            suggested_fix="Ensure the staircase shaft shares a valid edge with the circulation hub on every floor.",
+                        )
+                    )
+        for r in rooms:
+            if r.room_type == "balcony" and r.is_attached_to:
+                has_att_bal = any(
+                    d.floor == r.floor and {d.room_a, d.room_b} == {r.id, r.is_attached_to}
+                    for d in layout.doors
+                )
+                if not has_att_bal:
+                    issues.append(
+                        CriticIssue(
+                            severity="warning",
+                            code="BALCONY_DETACHED",
+                            room_ids=[r.id, r.is_attached_to],
+                            message=f"{r.name} is marked attached to {r.is_attached_to} but lacks a direct door.",
+                            suggested_fix=f"Place {r.name} adjacent to {r.is_attached_to} with a connecting door.",
+                        )
+                    )
         for f_idx in range(layout.floors - 1):
             st_lo = next((r for r in rooms if r.floor == f_idx and r.room_type == "staircase"), None)
             st_hi = next((r for r in rooms if r.floor == f_idx + 1 and r.room_type == "staircase"), None)
